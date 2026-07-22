@@ -416,6 +416,67 @@ async function verifyUploadedBytes(page, path) {
     'Authenticated S3 image bytes changed after upload.');
 }
 
+async function updateNoteContent(page, noteId, content) {
+  const response = await page.request.post(new URL('/api/trpc/notes.upsert', base).toString(), {
+    headers: {
+      ...await browserAuthHeaders(page),
+      'content-type': 'application/json',
+    },
+    data: { json: { id: noteId, content } },
+    failOnStatusCode: false,
+  });
+  assert(response.ok(), 'Updating the S3 inline-image fixture failed.', {
+    noteId,
+    status: response.status(),
+  });
+}
+
+async function verifyInlineMarkdownImageLifecycle(page, fixture) {
+  const inlineContent = `${fixture.content}\n\n![${fixture.imageName}](${fixture.upload.path})`;
+  await updateNoteContent(page, fixture.note.id, inlineContent);
+
+  await page.goto(new URL('/?path=notes', base).toString(), { waitUntil: 'networkidle' });
+  await waitForApp(page);
+  const card = noteCard(page, fixture.content);
+  await card.waitFor({ state: 'visible', timeout: 10_000 });
+  await card.click({ position: { x: 200, y: 80 } });
+
+  const previewImage = page.locator(`.markdown-body img[alt="${fixture.imageName}"]`);
+  await waitForImageReady(previewImage, 'S3 inline Markdown card preview');
+
+  const edit = page.getByRole('button', { name: '编辑', exact: true });
+  await edit.waitFor({ state: 'visible', timeout: 10_000 });
+  await edit.click();
+
+  const verifyEditorImage = async (selector, mode) => {
+    const editorImage = page.locator(`#vditor-edit ${selector} img[alt="${fixture.imageName}"]`);
+    await waitForImageReady(editorImage, `S3 inline Markdown ${mode} editor preview`);
+    const editorImageUrl = new URL(await editorImage.getAttribute('src'), base);
+    assert(
+      editorImageUrl.searchParams.has('token')
+        && editorImageUrl.searchParams.has('workspaceId'),
+      `S3 inline Markdown ${mode} image omitted browser query authorization.`,
+      { pathname: editorImageUrl.pathname, queryKeys: [...editorImageUrl.searchParams.keys()] },
+    );
+  };
+  const switchEditorMode = async (key) => {
+    await page.getByRole('button', { name: 'View Mode', exact: true }).click();
+    await page.locator(`[data-key="${key}"]`).click();
+  };
+
+  await verifyEditorImage('.vditor-wysiwyg', 'rich-text');
+  await switchEditorMode('ir');
+  await verifyEditorImage('.vditor-ir', 'instant-render');
+  await switchEditorMode('sv');
+  await verifyEditorImage('.vditor-preview', 'split-view');
+
+  // Keep the existing attachment-deletion lifecycle independent from the
+  // inline-image fixture so it does not intentionally leave a broken link.
+  await updateNoteContent(page, fixture.note.id, fixture.content);
+  await page.goto(new URL('/?path=notes', base).toString(), { waitUntil: 'networkidle' });
+  await waitForApp(page);
+}
+
 async function resourceStatus(page, path) {
   const response = await page.request.get(new URL(path, base).toString(), {
     headers: await browserAuthHeaders(page),
@@ -703,6 +764,8 @@ try {
   uploadedPaths.add(fixture.upload.path);
   page.__s3SmokePhase = 'image-read';
   await verifyUploadedBytes(page, fixture.upload.path);
+  page.__s3SmokePhase = 'inline-markdown-image';
+  await verifyInlineMarkdownImageLifecycle(page, fixture);
   page.__s3SmokePhase = 'image-editor-delete';
   await deleteImageFromEditor(page, fixture);
   page.__s3SmokePhase = 'card-deletion-choices';

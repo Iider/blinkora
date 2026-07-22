@@ -12,6 +12,9 @@ import { Note } from '@shared/lib/types';
 import Editor from '@/components/Common/Editor';
 import { MarkdownRender } from '@/components/Common/MarkdownRender';
 import dayjs from '@/lib/dayjs';
+import { withBlinkoraFileAccessToken } from '@/lib/blinkoraEndpoint';
+import { UserStore } from '@/store/user';
+import { WorkspaceStore } from '@/store/workspace';
 
 const getCommentTitle = (label: string, count: number) => count > 0 ? `${label} (${count})` : label;
 
@@ -101,11 +104,16 @@ const AnnotationDialog = observer(({ note }: { note: Note }) => {
   const renderAnnotation = (item: Annotation, isReply = false) => {
     const name = displayName(item);
     const avatarText = name.slice(0, 1).toUpperCase();
+    const avatarSrc = withBlinkoraFileAccessToken(
+      item.account?.image ?? '',
+      RootStore.Get(UserStore).tokenData.value?.token,
+      RootStore.Get(WorkspaceStore).workspaceId,
+    );
 
     return (
       <div data-comment-id={item.id} className="flex gap-3">
-        {item.account?.image ? (
-          <img src={item.account.image} alt={name} className="mt-0.5 h-8 w-8 rounded-full object-cover" />
+        {avatarSrc ? (
+          <img src={avatarSrc} alt={name} className="mt-0.5 h-8 w-8 rounded-full object-cover" />
         ) : (
           <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
             {avatarText}

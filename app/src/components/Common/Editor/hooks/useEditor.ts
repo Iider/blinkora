@@ -96,21 +96,42 @@ const applyThemeToEditor = (mode: string, theme: string): void => {
   }
 };
 
-const addAccessTokenToProtectedImages = (editorElement: HTMLElement): void => {
+const PROTECTED_MEDIA_ATTRIBUTES = ['src', 'data-src', 'data-original', 'poster'] as const;
+
+const addAccessTokenToProtectedMedia = (root: ParentNode): void => {
   const token = RootStore.Get(UserStore).tokenData.value?.token;
   const workspaceId = RootStore.Get(WorkspaceStore).workspaceId;
   if (!token) return;
 
-  editorElement.querySelectorAll('img').forEach((image) => {
-    ['src', 'data-src', 'data-original'].forEach((attr) => {
-      const value = image.getAttribute(attr);
+  root.querySelectorAll('img, audio, video, source').forEach((media) => {
+    PROTECTED_MEDIA_ATTRIBUTES.forEach((attribute) => {
+      const value = media.getAttribute(attribute);
       if (!value) return;
       const nextValue = withBlinkoraFileAccessToken(value, token, workspaceId);
       if (nextValue !== value) {
-        image.setAttribute(attr, nextValue);
+        media.setAttribute(attribute, nextValue);
       }
     });
   });
+};
+
+const observeProtectedMedia = (editorElement: HTMLElement): MutationObserver | null => {
+  addAccessTokenToProtectedMedia(editorElement);
+  if (typeof MutationObserver === 'undefined') return null;
+
+  const observer = new MutationObserver(() => {
+    // Vditor rebuilds WYSIWYG/IR nodes asynchronously and lazy loading moves
+    // image URLs between data-* and src. Re-authorize the settled DOM after
+    // every relevant batch instead of relying on a single render callback.
+    addAccessTokenToProtectedMedia(editorElement);
+  });
+  observer.observe(editorElement, {
+    attributes: true,
+    attributeFilter: [...PROTECTED_MEDIA_ATTRIBUTES],
+    childList: true,
+    subtree: true,
+  });
+  return observer;
 };
 
 /**
@@ -196,9 +217,9 @@ const renderAllVditorContent = (
   Vditor.mediaRender(editorElement);
 
   // Lazy load images
-  addAccessTokenToProtectedImages(editorElement);
+  addAccessTokenToProtectedMedia(editorElement);
   Vditor.lazyLoadImageRender(editorElement);
-  addAccessTokenToProtectedImages(editorElement);
+  addAccessTokenToProtectedMedia(editorElement);
 };
 
 export const useEditorInit = (
@@ -218,6 +239,7 @@ export const useEditorInit = (
   const [searchParams] = useSearchParams()
 
   useEffect(() => {
+    let protectedMediaObserver: MutationObserver | null = null;
     const showToolbar = store.isShowEditorToolbar(isPc)
     if (store.vditor) {
       store.vditor?.destroy();
@@ -489,6 +511,12 @@ export const useEditorInit = (
         }
       },
       after: () => {
+        const editorElement = document.querySelector(`#vditor-${mode}`) as HTMLElement | null;
+        if (editorElement) {
+          protectedMediaObserver?.disconnect();
+          protectedMediaObserver = observeProtectedMedia(editorElement);
+        }
+
         vditor.setValue(content);
         store.init({
           onChange,
@@ -517,6 +545,7 @@ export const useEditorInit = (
     });
     // Clear the effect
     return () => {
+      protectedMediaObserver?.disconnect();
       store.vditor?.destroy();
       store.vditor = null;
     };

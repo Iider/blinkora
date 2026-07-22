@@ -1,5 +1,6 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ImageWrapper } from '@/components/Common/MarkdownRender/ImageWrapper';
 
 type PropertyValueProps = {
   value: string;
@@ -28,6 +29,7 @@ export const PropertyValue = ({ value }: PropertyValueProps) => (
           {children}
         </a>
       ),
+      img: ImageWrapper,
     }}
   >
     {value}
