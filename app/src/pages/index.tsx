@@ -139,7 +139,7 @@ const Home = observer(() => {
 
     const nextSearchParams = new URLSearchParams(searchParams);
     nextSearchParams.delete('page');
-    setSearchParams(nextSearchParams, { replace: true });
+    setSearchParams(nextSearchParams, { replace: true, state: location.state });
   }, [
     isPaginationMode,
     searchParams,
@@ -271,7 +271,7 @@ const Home = observer(() => {
                   } else {
                     nextSearchParams.set('page', String(page));
                   }
-                  setSearchParams(nextSearchParams);
+                  setSearchParams(nextSearchParams, { state: location.state });
                   scrollAreaRef.current?.scrollTo(0);
                 }}
               />

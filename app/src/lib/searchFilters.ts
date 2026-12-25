@@ -10,6 +10,8 @@ export const clearSearchState = (blinkoraStore: BlinkoraStore) => {
   blinkoraStore.noteListFilterConfig.withFile = false;
   blinkoraStore.noteListFilterConfig.withLink = false;
   blinkoraStore.noteListFilterConfig.hasTodo = false;
+  blinkoraStore.noteListFilterConfig.startDate = null;
+  blinkoraStore.noteListFilterConfig.endDate = null;
 };
 
 export const getSearchWithClearedFilters = (searchParams: URLSearchParams) => {

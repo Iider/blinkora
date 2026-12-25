@@ -9,6 +9,7 @@ import { eventBus } from '@/lib/event';
 import { StorageListState } from './standard/StorageListState';
 import i18n from '@/lib/i18n';
 import { api } from '@/lib/trpc';
+import { rangeBounds, readNoteDates } from '@/lib/dateFilter';
 import { Attachment, NoteType, type Note } from '@shared/lib/types';
 import { makeAutoObservable } from 'mobx';
 import { UserStore } from './user';
@@ -120,8 +121,8 @@ export class BlinkoraStore implements Store {
     withoutTag: false,
     withFile: false,
     withLink: false,
-    startDate: null as Date | null,
-    endDate: null as Date | null,
+    startDate: null as string | null,
+    endDate: null as string | null,
     hasTodo: false
   }
   noteTypeDefault: NoteType = NoteType.BLINKORA
@@ -652,8 +653,10 @@ export class BlinkoraStore implements Store {
       this.noteListFilterConfig.withLink = false
       this.noteListFilterConfig.withFile = false
       this.noteListFilterConfig.isRecycle = false
-      this.noteListFilterConfig.startDate = null
-      this.noteListFilterConfig.endDate = null
+      const range = readNoteDates(location.state?.noteDates)
+      const bounds = range && rangeBounds(range)
+      this.noteListFilterConfig.startDate = bounds?.startDate ?? null
+      this.noteListFilterConfig.endDate = bounds?.endDate ?? null
       this.noteListFilterConfig.hasTodo = false
 
       // Fix: Clear multi-select state when switching paths to avoid stale selections
@@ -700,7 +703,7 @@ export class BlinkoraStore implements Store {
       } else {
         loadList(this.blinkoraList);
       }
-    }, [this.forceQuery, location.pathname, searchParams])
+    }, [this.forceQuery, location.pathname, location.state?.noteDates, searchParams])
   }
 
   settingsSearchText: string = '';

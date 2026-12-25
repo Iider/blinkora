@@ -1021,9 +1021,7 @@ async function verifyDateRangeFilter(page, content, expectedNoteId) {
   const focusedDate = calendar.locator('[tabindex="0"]').first();
   await focusedDate.focus();
 
-  // CalendarDate values are serialized through the existing API contract as UTC
-  // midnights. Select a range around the browser's local date so the fixture is
-  // covered even when the smoke runs near midnight or in an extreme time zone.
+  // Select a range spanning the local fixture date, even across midnight.
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('Enter');
@@ -1032,6 +1030,7 @@ async function verifyDateRangeFilter(page, content, expectedNoteId) {
   }
   await page.keyboard.press('Enter');
 
+  await calendar.waitFor({ state: 'hidden', timeout: 10_000 });
   const filteredLoad = waitForTrpcQuery(page, 'notes.list');
   await apply.click();
   const filteredResponse = await filteredLoad;
@@ -1044,7 +1043,8 @@ async function verifyDateRangeFilter(page, content, expectedNoteId) {
       && typeof endDate === 'string'
       && Number.isFinite(Date.parse(startDate))
       && Number.isFinite(Date.parse(endDate))
-      && Date.parse(startDate) < Date.parse(endDate),
+      && Date.parse(startDate) < Date.parse(endDate)
+      && endDate.endsWith(':59.999999Z'),
     'Date-range filter sent an invalid range.',
     { startDate, endDate },
   );

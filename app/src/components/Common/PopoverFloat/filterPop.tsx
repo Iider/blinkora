@@ -1,12 +1,9 @@
 import { Icon } from '@/components/Common/Iconify/icons';
 import { Popover, PopoverContent, PopoverTrigger, Select, SelectItem, Button, Radio, RadioGroup } from "@heroui/react";
 import { useTranslation } from "react-i18next";
-import { RootStore } from "@/store";
-import { BlinkoraStore } from "@/store/blinkoraStore";
 import { useState } from "react";
-import { RangeCalendar } from "@heroui/react";
-import { today, getLocalTimeZone } from "@internationalized/date";
-import dayjs from "@/lib/dayjs";
+import { DateRangeFilter } from "@/components/Common/DateFilter";
+import { readNoteDates, type FilterRange } from "@/lib/dateFilter";
 import TagSelector from "@/components/Common/TagSelector";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -14,20 +11,12 @@ const FILTER_QUERY_KEYS = ['tagId', 'withoutTag', 'withFile', 'withLink', 'hasTo
 
 export default function FilterPop() {
   const { t } = useTranslation();
-  const blinkoraStore = RootStore.Get(BlinkoraStore);
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
   const [isOpen, setIsOpen] = useState(false);
-  const [dateRange, setDateRange] = useState<{
-    start: any;
-    end: any;
-  }>({
-    start: null,
-    end: null
-  });
-  const [focusedValue, setFocusedValue] = useState(today(getLocalTimeZone()));
+  const [dateRange, setDateRange] = useState<FilterRange | null>(null);
   const [tagStatus, setTagStatus] = useState<string>("all");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [selectedCondition, setSelectedCondition] = useState<string | null>(null);
@@ -42,10 +31,12 @@ export default function FilterPop() {
     tagId,
     withoutTag,
     condition,
+    range,
   }: {
     tagId?: string | null;
     withoutTag?: boolean;
     condition?: string | null;
+    range?: typeof dateRange;
   }) => {
     const nextSearchParams = new URLSearchParams(searchParams);
 
@@ -69,105 +60,63 @@ export default function FilterPop() {
       nextSearchParams.set('hasTodo', 'true');
     }
 
+    // Keep calendar dates off the URL and fetch once after navigation.
+    const noteDates = range?.start && range?.end
+      ? { startDate: range.start.toString(), endDate: range.end.toString() }
+      : undefined;
+    nextSearchParams.delete('page');
     const search = nextSearchParams.toString();
     navigate({
       pathname: location.pathname,
       search: search ? `?${search}` : '',
-    }, { replace: true });
+    }, { replace: true, state: { ...location.state, noteDates } });
   };
 
   const handleApplyFilter = () => {
     const nextTagId = tagStatus === 'with' ? selectedTag : null;
     const nextWithoutTag = tagStatus === 'without';
 
-    blinkoraStore.noteListFilterConfig = {
-      ...blinkoraStore.noteListFilterConfig,
-      startDate: dateRange.start ? new Date(dateRange.start.toString()) : null,
-      endDate: dateRange.end ? new Date(dateRange.end.toString()) : null,
-      tagId: nextTagId ? Number(nextTagId) : null,
-      withoutTag: nextWithoutTag,
-      withFile: selectedCondition === 'hasFile',
-      withLink: selectedCondition === 'hasLink',
-      hasTodo: selectedCondition === 'hasTodo',
-      isArchived: null
-    };
-    blinkoraStore.noteList.resetAndCall({});
     syncFilterQuery({
       tagId: nextTagId,
       withoutTag: nextWithoutTag,
       condition: selectedCondition,
+      range: dateRange,
     });
     setIsOpen(false);
   };
 
   const handleReset = () => {
-    setDateRange({ start: null, end: null });
+    setDateRange(null);
     setTagStatus("all");
     setSelectedTag(null);
     setSelectedCondition(null);
 
-    blinkoraStore.noteListFilterConfig = {
-      ...blinkoraStore.noteListFilterConfig,
-      startDate: null,
-      endDate: null,
-      tagId: null,
-      withoutTag: false,
-      withFile: false,
-      withLink: false,
-      isArchived: false,
-      hasTodo: false
-    };
-    blinkoraStore.noteList.resetAndCall({});
     syncFilterQuery({});
     setIsOpen(false);
   };
 
   return (
-    <Popover placement="bottom-start" backdrop="blur" isOpen={isOpen} onOpenChange={setIsOpen}>
+    <Popover placement="bottom-end" backdrop="blur" isOpen={isOpen} onOpenChange={(open) => {
+      if (open) setDateRange(readNoteDates(location.state?.noteDates));
+      setIsOpen(open);
+    }}>
       <PopoverTrigger>
-        <Button isIconOnly size="sm" variant="light" data-filter-trigger="true">
+        <Button isIconOnly size="sm" variant="light" aria-label={t("filter-settings")} data-filter-trigger="true">
           <Icon className="cursor-pointer text-default-600" icon="tabler:filter-bolt" width="24" height="24" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent>
-        <div className="p-4 flex flex-col gap-4 min-w-[300px]">
-          <div className="flex flex-col gap-2">
-            <div className="text-sm font-medium flex items-center gap-2">
-              <Icon icon="solar:sort-by-time-broken" width="24" height="24" />
-              {t('time-range')}
-            </div>
-            <Popover placement="bottom" classNames={{
-              content: [
-                "p-0 bg-transparent border-none shadow-none",
-              ],
-            }}>
-              <PopoverTrigger>
-                <div data-filter-date-trigger="true" className="flex items-center gap-2 bg-default-100 rounded-lg p-3">
-                  <Icon icon="solar:calendar-bold" className="text-default-500" width="20" height="20" />
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">
-                      {dateRange.start ? dayjs(new Date(dateRange.start.toString())).format('YYYY-MM-DD') : t('start-date')}
-                    </span>
-                    <span className="text-default-500">{t('to')}</span>
-                    <span className="text-sm">
-                      {dateRange.end ? dayjs(new Date(dateRange.end.toString())).format('YYYY-MM-DD') : t('end-date')}
-                    </span>
-                  </div>
-                </div>
-              </PopoverTrigger>
-              <PopoverContent>
-                <div className="flex flex-col gap-2">
-                  <RangeCalendar
-                    className="bg-background"
-                    value={dateRange.start && dateRange.end ? dateRange : undefined}
-                    onChange={setDateRange}
-                    focusedValue={focusedValue}
-                    onFocusChange={setFocusedValue}
-                  />
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
+      <PopoverContent className="max-h-[calc(100dvh-4.5rem)] w-[min(21rem,calc(100vw-24px))] items-stretch overflow-hidden p-0">
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain px-4 py-3 [&>*]:shrink-0">
+          <DateRangeFilter
+            value={dateRange}
+            onChange={setDateRange}
+            heading={
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <Icon icon="solar:sort-by-time-broken" width="20" height="20" />
+                {t('time-range')}
+              </div>
+            }
+          />
 
           <div className="flex flex-col gap-2">
             <div className="text-sm font-medium flex items-center gap-2">
@@ -177,10 +126,9 @@ export default function FilterPop() {
             <Select
               aria-label={t('tag-status')}
               data-filter-tag-status-trigger="true"
-              value={tagStatus}
+              selectedKeys={[tagStatus]}
               onChange={(e) => setTagStatus(e.target.value)}
               className="w-full"
-              defaultSelectedKeys={['all']}
               classNames={{
                 trigger: "h-12",
               }}
@@ -254,27 +202,26 @@ export default function FilterPop() {
               ))}
             </RadioGroup>
           </div>
-
-          <div className="flex gap-2">
-            <Button
-              color="primary"
-              onClick={handleApplyFilter}
-              className="flex-1"
-              startContent={<Icon icon="solar:filter-bold" width="20" height="20" />}
-            >
-              {t('apply-filter')}
-            </Button>
-            <Button
-              variant="flat"
-              onClick={handleReset}
-              className="flex-1"
-              startContent={<Icon icon="fluent:arrow-reset-20-filled" width="20" height="20" />}
-            >
-              {t('reset')}
-            </Button>
-          </div>
+        </div>
+        <div className="flex shrink-0 gap-2 border-t border-default-100 px-4 py-3">
+          <Button
+            color="primary"
+            onPress={handleApplyFilter}
+            className="flex-1"
+            startContent={<Icon icon="solar:filter-bold" width="20" height="20" />}
+          >
+            {t('apply-filter')}
+          </Button>
+          <Button
+            variant="flat"
+            onPress={handleReset}
+            className="flex-1"
+            startContent={<Icon icon="fluent:arrow-reset-20-filled" width="20" height="20" />}
+          >
+            {t('reset')}
+          </Button>
         </div>
       </PopoverContent>
     </Popover>
   );
-} 
+}
