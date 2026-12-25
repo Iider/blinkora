@@ -3,7 +3,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::trpc::{ProcedureContext, ProcedureFuture, ProcedureHandler};
 use anyhow::{anyhow, bail, Context};
-use axum::extract::{Multipart, State};
+use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -17,8 +17,13 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
 
+const MAX_BACKUP_REQUEST_BYTES: usize = 256 * 1024 * 1024;
+
 pub fn router() -> Router<AppState> {
-    Router::new().route("/import", post(import_backup))
+    Router::new().route(
+        "/import",
+        post(import_backup).layer(DefaultBodyLimit::max(MAX_BACKUP_REQUEST_BYTES)),
+    )
 }
 
 pub fn register(registry: &mut HashMap<&'static str, ProcedureHandler>) {
@@ -349,9 +354,10 @@ async fn import_backup(
                 .unwrap_or(false);
             let metadata = note.get("metadata").cloned();
             let sort_order = note.get("sortOrder").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let (created_at, updated_at) = imported_note_timestamps(note);
             let new_note_id: i32 = sqlx::query_scalar(
-                r#"INSERT INTO notes (type, content, "isArchived", "isRecycle", "isTop", "isReviewed", metadata, "accountId", "workspaceId", "sortOrder", "updatedAt")
-                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,blinkora_now()) RETURNING id"#,
+                r#"INSERT INTO notes (type, content, "isArchived", "isRecycle", "isTop", "isReviewed", metadata, "accountId", "workspaceId", "sortOrder", "createdAt", "updatedAt")
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"#,
             )
             .bind(note_type)
             .bind(content)
@@ -363,6 +369,8 @@ async fn import_backup(
             .bind(user.id)
             .bind(new_workspace_id)
             .bind(sort_order)
+            .bind(created_at)
+            .bind(updated_at)
             .fetch_one(&mut *tx)
             .await
             .map_err(internal_error)?;
@@ -1199,6 +1207,26 @@ fn set_private_file(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn imported_note_timestamps(note: &Value) -> (String, String) {
+    let parse = |key: &str| {
+        let value = note.get(key)?.as_str()?;
+        chrono::DateTime::parse_from_rfc3339(value.trim())
+            .ok()
+            .map(|t| t.to_utc())
+    };
+    // Prefer the one surviving timestamp to inventing a recent edit for older backups.
+    let updated = parse("updatedAt");
+    let created = parse("createdAt")
+        .or(updated)
+        .unwrap_or_else(chrono::Utc::now);
+    let updated = updated.unwrap_or(created);
+    // Match blinkora_now() so SQLite text comparisons stay chronological.
+    (
+        created.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        updated.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+    )
+}
+
 fn replace_attachment_paths(content: &str, path_map: &HashMap<String, String>) -> String {
     let mut next = content.to_string();
     for (old_path, new_path) in path_map {
@@ -1296,22 +1324,32 @@ mod tests {
     use std::io::Write;
     use tower::ServiceExt;
 
-    fn backup_archive(file_ref: Option<&str>) -> (Vec<u8>, serde_json::Value) {
+    fn backup_archive(file_ref: Option<&str>, bytes: &[u8]) -> (Vec<u8>, serde_json::Value) {
         let mut attachment = json!({
             "name": "evidence.txt",
             "path": "/api/s3file/source/evidence.txt",
+            "noteId": 1,
             "type": "text/plain"
         });
         if let Some(file_ref) = file_ref {
             attachment["fileRef"] = json!(file_ref);
         }
-        let workspace = json!({ "attachments": [attachment] });
+        let workspace = json!({
+            "notes": [{
+                "id": 1,
+                "content": "[attachment](/api/s3file/source/evidence.txt)",
+                "createdAt": "2015-01-03T05:15:12.123+08:00",
+                "updatedAt": "2017-09-22T12:52:21.987654Z"
+            }],
+            "attachments": [attachment]
+        });
         let cursor = std::io::Cursor::new(Vec::new());
         let mut zip = zip::ZipWriter::new(cursor);
         if let Some(file_ref) = file_ref {
-            zip.start_file(file_ref, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(b"isolated attachment bytes").unwrap();
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file(file_ref, options).unwrap();
+            zip.write_all(bytes).unwrap();
         }
         zip.start_file("manifest.json", zip::write::SimpleFileOptions::default())
             .unwrap();
@@ -1337,7 +1375,7 @@ mod tests {
         .unwrap();
         write!(
             body,
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"incomplete.zip\"\r\nContent-Type: application/zip\r\n\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"backup.zip\"\r\nContent-Type: application/zip\r\n\r\n"
         )
         .unwrap();
         body.extend_from_slice(archive);
@@ -1347,7 +1385,7 @@ mod tests {
 
     #[test]
     fn import_preflight_requires_every_restorable_attachment_file() {
-        let (archive, workspace) = backup_archive(None);
+        let (archive, workspace) = backup_archive(None, &[]);
         let selected = vec![&workspace];
 
         let error = validate_import_attachment_files(&archive, &selected).unwrap_err();
@@ -1358,20 +1396,16 @@ mod tests {
     #[test]
     fn import_preflight_reads_complete_attachment_files() {
         let file_ref = "files/workspace-1/attachment-1/evidence.txt";
-        let (archive, workspace) = backup_archive(Some(file_ref));
+        let (archive, workspace) = backup_archive(Some(file_ref), b"isolated attachment bytes");
         let selected = vec![&workspace];
 
         validate_import_attachment_files(&archive, &selected).unwrap();
     }
 
-    #[tokio::test]
-    async fn incomplete_import_returns_bad_request_before_database_or_file_writes() {
-        let fixture = HandlerTestFixture::new("backup-missing-attachment").await;
-        let workspace_count_before: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
-            .fetch_one(&fixture.pool)
-            .await
-            .unwrap();
-        let (archive, _) = backup_archive(None);
+    async fn post_archive(
+        fixture: &HandlerTestFixture,
+        archive: &[u8],
+    ) -> axum::response::Response {
         let boundary = "blinkora-import-safety-boundary";
         let token = crate::auth::generate_jwt(
             fixture.account_id,
@@ -1381,7 +1415,7 @@ mod tests {
             &fixture.ctx.state.config.auth_secret,
         )
         .unwrap();
-        let response = super::router()
+        super::router()
             .with_state(fixture.ctx.state.clone())
             .oneshot(
                 Request::builder()
@@ -1392,11 +1426,69 @@ mod tests {
                         "content-type",
                         format!("multipart/form-data; boundary={boundary}"),
                     )
-                    .body(Body::from(multipart_import_body(boundary, &archive)))
+                    .body(Body::from(multipart_import_body(boundary, archive)))
                     .unwrap(),
             )
             .await
+            .unwrap()
+    }
+
+    #[test]
+    fn note_timestamps_fall_back_to_available_date_or_import_time() {
+        let date = "2011-06-12T17:00:00Z";
+        for note in [
+            json!({"createdAt": date}),
+            json!({"createdAt": "bad date", "updatedAt": date}),
+            json!({"createdAt": date, "updatedAt": null}),
+        ] {
+            let (created, updated) = super::imported_note_timestamps(&note);
+            assert_eq!(created, "2011-06-12T17:00:00.000000Z");
+            assert_eq!(updated, created);
+        }
+        for note in [json!({}), json!({"createdAt": 7, "updatedAt": "invalid"})] {
+            let before = chrono::Utc::now().timestamp_micros();
+            let (created, updated) = super::imported_note_timestamps(&note);
+            let after = chrono::Utc::now().timestamp_micros();
+            let actual = chrono::DateTime::parse_from_rfc3339(&created).unwrap();
+            assert!((before..=after).contains(&actual.timestamp_micros()));
+            assert_eq!(updated, created);
+        }
+    }
+
+    #[tokio::test]
+    async fn import_above_default_body_limit_restores_note_dates_and_attachment() {
+        let fixture = HandlerTestFixture::new("backup-large").await;
+        let payload = vec![b'x'; 2 * 1024 * 1024 + 1];
+        let (archive, _) = backup_archive(Some("files/evidence.txt"), &payload);
+        assert!(archive.len() > 2 * 1024 * 1024);
+        let response = post_archive(&fixture, &archive).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (created, updated, content, path): (String, String, String, String) = sqlx::query_as(
+            r#"SELECT n."createdAt", n."updatedAt", n.content, a.path
+               FROM notes n JOIN attachments a ON a."noteId" = n.id"#,
+        )
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(created, "2015-01-02T21:15:12.123000Z");
+        assert_eq!(updated, "2017-09-22T12:52:21.987654Z");
+        assert_eq!(content, format!("[attachment]({path})"));
+        let name = path.strip_prefix("/api/file/").unwrap();
+        let restored = std::fs::read(fixture.data_dir.join("files").join(name)).unwrap();
+        assert!(restored == payload);
+        fixture.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn incomplete_import_returns_bad_request_before_database_or_file_writes() {
+        let fixture = HandlerTestFixture::new("backup-missing-attachment").await;
+        let workspace_count_before: i64 = sqlx::query_scalar("SELECT count(*) FROM workspaces")
+            .fetch_one(&fixture.pool)
+            .await
             .unwrap();
+        let (archive, _) = backup_archive(None, &[]);
+        let response = post_archive(&fixture, &archive).await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let response_body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
