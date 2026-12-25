@@ -3,20 +3,40 @@ import { useTranslation } from 'react-i18next';
 import { Table, TableHeader, TableBody, TableColumn, TableRow, TableCell } from "@heroui/react";
 import { Pagination } from "@heroui/react";
 
+function hasMergedCells(children: React.ReactNode): boolean {
+  return React.Children.toArray(children).some(child => {
+    if (!React.isValidElement<React.HTMLProps<HTMLTableCellElement>>(child)) return false;
+    if (child.type === 'td' || child.type === 'th') {
+      return Number(child.props.colSpan) > 1 || Number(child.props.rowSpan) > 1;
+    }
+    return hasMergedCells(child.props.children);
+  });
+}
+
 export const TableWrapper = ({ children }: { children?: React.ReactNode }) => {
   const { t } = useTranslation();
-    //@ts-ignore
+  const [page, setPage] = React.useState(1);
+  const sections = React.Children.toArray(children);
+  const hasBody = sections.some(child => React.isValidElement(child) && child.type === 'tbody');
+  const hasHeader = sections.some(child => React.isValidElement(child) && child.type === 'thead');
+
+  // Flattening or paginating HTML tables can split spans and lose headerless rows.
+  if (hasBody && (!hasHeader || hasMergedCells(sections))) {
+    return (
+      <div className="my-4 w-full overflow-x-auto">
+        <table className="w-full border-collapse [&_td]:border [&_td]:p-2 [&_th]:border [&_th]:p-2">
+          {children}
+        </table>
+      </div>
+    );
+  }
+
   const parseTableData = () => {
-    if (!children) {
+    if (sections.length < 2) {
       return { headers: [], rows: [] };
     }
 
-    const childrenArray = React.Children.toArray(children);
-    if (childrenArray.length < 2) {
-      return { headers: [], rows: [] };
-    }
-
-    const [thead, tbody] = childrenArray;
+    const [thead, tbody] = sections;
     //@ts-ignore
     const headers = thead?.props?.children?.props?.children
       //@ts-ignore
@@ -56,7 +76,6 @@ export const TableWrapper = ({ children }: { children?: React.ReactNode }) => {
     );
   }
 
-  const [page, setPage] = React.useState(1);
   const rowsPerPage = 10;
 
   const pages = Math.ceil(rows.length / rowsPerPage);
@@ -97,4 +116,4 @@ export const TableWrapper = ({ children }: { children?: React.ReactNode }) => {
       )}
     </div>
   );
-}; 
+};

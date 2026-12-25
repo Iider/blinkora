@@ -22,6 +22,7 @@ mock.module('@heroui/react', () => ({
   TableColumn: 'th', TableRow: 'tr', TableCell: 'td', Pagination: () => <nav />,
 }));
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key) => key }) }));
+const { TableWrapper } = await import('../src/components/Common/MarkdownRender/TableWrapper');
 const { LinkPreview } = await import('../src/components/Common/MarkdownRender/LinkPreview');
 const { scheduleLinkPreview } = await import('../src/components/Common/MarkdownRender/webLinkPreview');
 
@@ -157,4 +158,39 @@ test('editor authorizes only local files and resolves ordinary links safely', ()
   for (const href of ['javascript:alert(1)', ' \tJaVa\nScRiPt:alert(1)', 'data:text/html,x', 'file:///secret', 'vbscript:msgbox(1)', '']) {
     expect(target(href)).toBeUndefined();
   }
+});
+
+test('keeps a table without a header and its merged cells', () => {
+  const html = renderToStaticMarkup(
+    <TableWrapper>
+      <tbody>
+        <tr><td rowSpan={2}>Group</td><td>A</td></tr>
+        <tr><td>B</td></tr>
+      </tbody>
+    </TableWrapper>,
+  );
+  expect(html).toMatch(/rowspan="2">Group/i);
+  expect(html).toContain('<td>B</td>');
+  expect(html).not.toContain('no-data');
+});
+
+test('preserves spans in a header and paginates ordinary tables', () => {
+  const rows = Array.from({ length: 11 }, (_, i) => <tr key={i}><td>{i}</td><td>B</td></tr>);
+  const merged = renderToStaticMarkup(
+    <TableWrapper>
+      <thead><tr><th colSpan={2}>Group</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </TableWrapper>,
+  );
+  expect(merged).toMatch(/colspan="2">Group/i);
+  expect(merged).toContain('<td>10</td>');
+  const simple = renderToStaticMarkup(
+    <TableWrapper>
+      <thead><tr><th>A</th><th>B</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </TableWrapper>,
+  );
+  expect(simple).toContain('<nav>');
+  expect(simple).toContain('<td>9</td>');
+  expect(simple).not.toContain('<td>10</td>');
 });

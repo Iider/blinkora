@@ -228,6 +228,7 @@
 | 自动通过（完整隔离 smoke） | 执行导出与导入 | 使用测试数据执行一次当前工作区导出，再导入该 zip | 新增一个备份 Workspace，原 Workspace 数据不被替换或合并 |
 | 专项回归 | 大备份与时间 | 在隔离库导入超过 2 MiB 的备份，包含带时区、缺失和损坏的时间字段 | 仅 `POST /api/backup/import` 接受总计最大 256 MiB 的 multipart 请求（含表单开销）。笔记保留 RFC 3339 原始时刻并统一存为 UTC。仅有一个有效时间时沿用该值，均无效时取导入时间。置顶和手动顺序相同时按时间排序 |
 | 专项回归 | 附件链接 | 运行 `bun test ./app/tests/markdown-render.test.tsx`，检查独立段落、行内和编辑器链接 | 同源本地与 S3 文件访问带当前凭据和工作区，跳过网页预览缓存。正文和第三方网址不写入访问凭据 |
+| 专项回归 | 表格 | 预览带合并单元格或无表头的 HTML 表格及普通 Markdown 表格 | 前者按原始行列跨度显示，可横向滚动。普通表格仍支持分页 |
 | 自动通过（完整隔离 smoke） | Markdown 属性导出 | 给一张测试笔记保存自定义属性后导出 Markdown zip，检查 zip 内 `.md` 文件和 `manifest.json` | 有属性的 `.md` 文件开头有 YAML frontmatter；无属性笔记没有空 frontmatter；manifest 仍完整保留 `metadata.properties` |
 | 聚焦通过（M1 日间/夜间/移动） | 每日回顾 | 打开 `/review` | 页面可加载，无空白或控制台错误 |
 
