@@ -10,6 +10,9 @@ import { PromiseCall } from "@/store/standard/PromiseState";
 import { CollapsibleCard } from "@/components/Common/CollapsibleCard";
 import { Icon } from "@/components/Common/Iconify/icons";
 import { NoteType } from "@shared/lib/types";
+import { LogTimeField } from "./LogTimeField";
+import { DatePresets } from "@/components/Common/DateFilter";
+import { endOfLocalMinute, readNoteDates } from "@/lib/dateFilter";
 
 const DEFAULT_LOGGED_NOTE_TYPES = [NoteType.NOTE];
 
@@ -76,7 +79,7 @@ export const OperationLogSetting = observer(() => {
       if (changedField !== "all") params.changedField = changedField;
       if (noteId.trim()) params.noteId = Number(noteId.trim());
       if (startDate) params.startDate = new Date(startDate).toISOString();
-      if (endDate) params.endDate = new Date(endDate).toISOString();
+      if (endDate) params.endDate = endOfLocalMinute(endDate);
       const next = await api.operationLogs.list.query(params);
       setResult(next);
     } finally {
@@ -113,8 +116,8 @@ export const OperationLogSetting = observer(() => {
 
   return (
     <CollapsibleCard icon="lucide:history" title={t("operation-log")}>
-      <Card shadow="none" className="flex flex-col gap-4 p-4 bg-background">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <Card shadow="none" className="@container flex flex-col gap-4 p-4 bg-background">
+        <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
           {NOTE_TYPE_OPTIONS.map((item) => (
             <div key={item.value} className="flex items-center justify-between rounded-lg border border-default-200 px-3 py-2">
               <span className="text-sm font-semibold">{t(`operation-log-record-${item.labelKey}`)}</span>
@@ -127,7 +130,7 @@ export const OperationLogSetting = observer(() => {
           ))}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 @md:grid-cols-3 gap-3">
           <Select data-operation-log-actor-trigger="true" size="sm" label={t("operator")} selectedKeys={[actorType]} onSelectionChange={(keys) => resetPage(setActorType)(selectionValue(keys))}>
             <SelectItem key="all">{t("all")}</SelectItem>
             <SelectItem key="user">{t("operation-log-actor-user")}</SelectItem>
@@ -150,18 +153,41 @@ export const OperationLogSetting = observer(() => {
               ))}
             </>
           </Select>
-          <Select data-operation-log-field-trigger="true" size="sm" label={t("operation-log-field")} selectedKeys={[changedField]} onSelectionChange={(keys) => resetPage(setChangedField)(selectionValue(keys))}>
-            <SelectItem key="all">{t("all")}</SelectItem>
-            <>
-              {FIELD_OPTIONS.map((item) => (
-                <SelectItem key={item}>{t(`operation-log-field-${item}`)}</SelectItem>
-              ))}
-            </>
-          </Select>
-          <Input size="sm" label={t("note-id")} value={noteId} onValueChange={resetPage(setNoteId)} />
-          <div className="flex gap-2">
-            <Input size="sm" type="datetime-local" label={t("start-time")} value={startDate} onValueChange={resetPage(setStartDate)} />
-            <Input size="sm" type="datetime-local" label={t("end-time")} value={endDate} onValueChange={resetPage(setEndDate)} />
+          <div className="col-span-full grid grid-cols-1 @xs:grid-cols-2 gap-3">
+            <Select data-operation-log-field-trigger="true" size="sm" label={t("operation-log-field")} selectedKeys={[changedField]} onSelectionChange={(keys) => resetPage(setChangedField)(selectionValue(keys))}>
+              <SelectItem key="all">{t("all")}</SelectItem>
+              <>
+                {FIELD_OPTIONS.map((item) => (
+                  <SelectItem key={item}>{t(`operation-log-field-${item}`)}</SelectItem>
+                ))}
+              </>
+            </Select>
+            <Input size="sm" label={t("note-id")} value={noteId} onValueChange={resetPage(setNoteId)} />
+          </div>
+          <div className="col-span-full grid grid-cols-1 @lg:grid-cols-2 gap-3">
+            <LogTimeField boundary="start" value={startDate} onChange={resetPage(setStartDate)} />
+            <LogTimeField boundary="end" value={endDate} onChange={resetPage(setEndDate)} />
+          </div>
+          <div className="col-span-full flex flex-wrap items-center gap-2">
+            <DatePresets
+              value={startDate.endsWith("T00:00") && endDate.endsWith("T23:59")
+                ? readNoteDates({ startDate: startDate.slice(0, 10), endDate: endDate.slice(0, 10) })
+                : null}
+              onSelect={({ start, end }) => {
+                setStartDate(`${start}T00:00`);
+                setEndDate(`${end}T23:59`);
+                setPage(1);
+              }}
+            />
+            {(startDate || endDate) && (
+              <Button variant="light" size="sm" className="min-w-0 px-2 text-default-600" onPress={() => {
+                setStartDate("");
+                setEndDate("");
+                setPage(1);
+              }}>
+                {t("date-filter-clear")}
+              </Button>
+            )}
           </div>
         </div>
 
