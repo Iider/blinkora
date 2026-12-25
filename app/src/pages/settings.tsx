@@ -1,4 +1,5 @@
 import { observer } from 'mobx-react-lite';
+import { AgentAccessSetting } from '@/components/BlinkoraSettings/AgentAccessSetting';
 import { BasicSetting } from '@/components/BlinkoraSettings/BasicSetting';
 import { PerferSetting } from '@/components/BlinkoraSettings/PerferSetting';
 import { ScrollArea } from '@/components/Common/ScrollArea';
@@ -24,6 +25,7 @@ type SettingItem = SettingMeta & {
 
 const settingComponents: Record<string, JSX.Element> = {
   basic: <BasicSetting />,
+  agent: <AgentAccessSetting />,
   prefer: <PerferSetting />,
   storage: <StorageSetting />,
   export: <ExportSetting />,

@@ -821,8 +821,49 @@ async function main() {
     "MCP does not search other workspace",
     searchB,
   );
-  mcp.close();
   pass("MCP tools and workspace isolation");
+
+  const setGrant = (workspaceId, access) =>
+    trpc("agentTokens.update", { id: createdToken.id, workspaceId, access });
+  const call = async (name, args = {}) =>
+    (await mcp.rpc("tools/call", { name, arguments: args })).result;
+  await setGrant(workspaceB.id, "read");
+  const multi = (await call("getWorkspaceContext")).structuredContent;
+  assert(multi.workspace === null && multi.workspaces.length === 2 &&
+    multi.workspaces.some(w => w.id === workspaceB.id && w.access === "read"), "multi workspace context");
+  assert((await call("searchBlinkora")).isError, "require explicit workspace");
+  assert((await call("getBlinkora", { workspaceId: workspaceB.id, id: seedB.id }))
+    .structuredContent?.id === seedB.id, "read granted workspace");
+  assert((await call("upsertBlinkora", { workspaceId: workspaceB.id, content: "denied" })).isError,
+    "deny read-only MCP write");
+  assert((await call("upsertBlinkora", { workspaceId: workspaceA.id, content: "allowed" }))
+    .structuredContent?.workspaceId === workspaceA.id, "allow explicit MCP write");
+  const forbiddenWrite = await trpcRaw("notes.upsert", { content: "denied" }, agentToken, "POST", headersB);
+  assert(forbiddenWrite.json?.error?.json?.data?.httpStatus === 403, "read-only tRPC");
+  const wrongFile = await request(readableAttachment.path, {
+    headers: { ...headersB, Authorization: `Bearer ${agentToken}` },
+  });
+  assert(!wrongFile.response.ok, "deny cross-workspace attachment");
+  await setGrant(workspaceA.id, "read");
+  assert((await call("upsertBlinkora", { workspaceId: workspaceA.id, content: "denied" })).isError,
+    "existing SSE session observes downgrade");
+  await setGrant(workspaceB.id, "none");
+  assert((await call("getBlinkora", { workspaceId: workspaceB.id, id: seedB.id })).isError,
+    "removed grant cannot select workspace");
+  await setGrant(workspaceA.id, "none");
+  assert((await call("getWorkspaceContext")).structuredContent.workspaces.length === 0 &&
+    (await call("searchBlinkora")).isError, "no default workspace fallback");
+  mcp.close();
+  await setGrant(workspaceA.id, "read");
+  const rotated = await trpc("agentTokens.rotate", { id: createdToken.id });
+  assert(rotated.token !== agentToken && rotated.grants[0]?.access === "read", "rotate preserves access");
+  const old = await trpcRaw("notes.list", {}, agentToken, "GET");
+  assert(old.response.status === 401, "old token invalid after rotation");
+  await expectForbidden("comments.create", {}, rotated.token);
+  await expectForbidden("tags.cleanupOrphanTags", {}, rotated.token);
+  await expectForbidden("notes.addReference", {}, rotated.token);
+  await expectForbidden("agentTokens.update", { id: createdToken.id }, rotated.token);
+  pass("multi-workspace grants, read-only, rotation and live session");
 
   const revokedFirst = await trpc("agentTokens.revoke", {
     id: createdToken.id,
@@ -831,7 +872,7 @@ async function main() {
   const revokedUse = await trpcRaw(
     "notes.list",
     { page: 1, size: 10 },
-    agentToken,
+    rotated.token,
     "GET",
   );
   assert(

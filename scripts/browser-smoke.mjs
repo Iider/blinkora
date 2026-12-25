@@ -275,7 +275,7 @@ async function verifyM2CloneReview(page, diagnostics) {
     await verifyTaggedAttachmentFilter(page, tagChild, updatedNote);
     await verifyCommentTree(page, updatedNote, comment);
     await verifyOperationLogSettings(page, updatedNote);
-    await verifyWorkspaceTokenGuide(page);
+    await verifyWorkspaceTokenGuide(page, workspaceName);
     const archive = await verifyBackupExport(page);
     const archivePath = await archive.path();
     assert(archivePath && statSync(archivePath).size > 0,
@@ -1507,44 +1507,30 @@ async function restoreRecycledCards(page, contents) {
   }
 }
 
-async function verifyWorkspaceTokenGuide(page) {
+async function verifyWorkspaceTokenGuide(page, workspaceName) {
   const url = new URL('/settings', base);
-  url.searchParams.set('section', 'basic');
+  url.searchParams.set('section', 'agent');
   await page.goto(url.toString(), { waitUntil: 'networkidle' });
-  const refreshToken = page.getByRole('button', { name: '刷新当前工作区令牌', exact: true });
-  const basicSection = page.locator('[data-settings-section="basic"]');
-  try {
-    await basicSection.waitFor({ state: 'visible', timeout: 10_000 });
-  } catch {
-    fail('Basic settings did not render from its section URL.', {
-      url: page.url(),
-      body: (await page.locator('body').innerText()).slice(0, 1_500),
-      diagnostics: page.__blinkoraDiagnostics,
-    });
-  }
-  if (await basicSection.getByText('工作区令牌', { exact: true }).count() === 0) {
-    await basicSection.getByRole('button').first().click();
-  }
-  try {
-    await refreshToken.waitFor({ state: 'visible', timeout: 10_000 });
-  } catch {
-    fail('Workspace Agent token setting did not render.', {
-      url: page.url(),
-      sectionText: (await basicSection.innerText()).slice(0, 1_000),
-      buttons: await page.getByRole('button').allTextContents(),
-      diagnostics: page.__blinkoraDiagnostics,
-    });
-  }
+  const section = page.locator('[data-settings-section="agent"]');
+  await section.getByRole('button', { name: '新建令牌', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox').fill(`browser token ${Date.now()}`);
   const created = waitForTrpcMutation(page, 'agentTokens.create');
-  await refreshToken.click();
-  const response = await created;
-  assert(response.ok(), 'Create Workspace Agent token request failed.', { status: response.status() });
+  await dialog.getByRole('button', { name: '创建', exact: true }).click();
+  assert((await created).ok(), 'Create workspace token failed');
+  await dialog.waitFor({ state: 'hidden' });
+  const changed = waitForTrpcMutation(page, 'agentTokens.update');
+  await section.locator('label').filter({ hasText: workspaceName }).click();
+  assert((await changed).ok(), 'Grant workspace failed');
   await page.waitForFunction(() => Array.from(document.querySelectorAll('pre')).some((guide) => {
     const content = guide.textContent ?? '';
-    return content.includes('BLINKORA_AGENT_TOKEN=')
-      && !content.includes('<点击右侧刷新按钮生成工作区令牌>')
-      && content.includes('/sse');
+    return content.includes('BLINKORA_AGENT_TOKEN=bkws_') && content.includes('workspaceId=')
+      && content.includes('只读') && content.includes('/sse');
   }), undefined, { timeout: 10_000 });
+  await section.getByRole('button', { name: '撤销令牌' }).click();
+  const revoked = waitForTrpcMutation(page, 'agentTokens.revoke');
+  await page.getByRole('button', { name: '确认', exact: true }).click();
+  assert((await revoked).ok(), 'Revoke workspace token failed');
 }
 
 async function verifyStorageSettings(page) {
@@ -2762,7 +2748,7 @@ try {
     await verifyFontSelection(page, fontFixture);
     const deletedFont = await runTrpcFixtureMutation(page, 'fonts.delete', { id: fontFixture.id });
     assert(deletedFont?.success === true, 'Deleting focused settings-review font fixture failed.');
-    await verifyWorkspaceTokenGuide(page);
+    await verifyWorkspaceTokenGuide(page, `settings review workspace ${stamp}`);
     await verifyStorageSettings(page);
     assert(diagnostics.length === 0,
       'Focused settings review reported an error response or console error.', diagnostics);
@@ -2992,7 +2978,7 @@ try {
   await verifyFontSelection(page, fontFixture);
   const deletedFont = await runTrpcFixtureMutation(page, 'fonts.delete', { id: fontFixture.id });
   assert(deletedFont?.success === true, 'Deleting local font fixture failed.');
-  await verifyWorkspaceTokenGuide(page);
+  await verifyWorkspaceTokenGuide(page, workspace);
   await verifyStorageSettings(page);
   const backupWorkspace = `browser UI backup workspace ${stamp}`;
   await page.goto(new URL('/', base).toString(), { waitUntil: 'networkidle' });

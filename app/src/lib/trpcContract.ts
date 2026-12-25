@@ -93,11 +93,14 @@ export type ApiWorkspace = {
   updatedAt: Date;
 };
 
-type ApiAgentToken = {
+export type AgentGrant = { workspaceId: number; workspaceName: string; access: 'read' | 'write' };
+
+export type ApiAgentToken = {
   id: number;
   name: string;
-  workspaceId: number;
-  workspaceName: string;
+  workspaceId: number | null;
+  workspaceName: string | null;
+  grants: AgentGrant[];
   expiresAt?: string | null;
   revokedAt?: string | null;
   lastUsedAt?: string | null;
@@ -120,6 +123,8 @@ export type BlinkoraTrpcClient = {
   agentTokens: ProcedureMap<{
     list: Query<ApiAgentToken[]>;
     create: Mutation<ApiAgentToken>;
+    update: Mutation<ApiAgentToken, { id: number; name: string } | { id: number; workspaceId: number; access: AgentGrant['access'] | 'none' }>;
+    rotate: Mutation<ApiAgentToken, { id: number }>;
     revoke: Mutation<ApiAgentToken>;
   }>;
   attachments: ProcedureMap<{

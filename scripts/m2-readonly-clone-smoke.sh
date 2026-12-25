@@ -110,7 +110,7 @@ fixture_count() {
       (SELECT COUNT(*) FROM workspaces WHERE name LIKE 'M2 clone workspace %' OR name LIKE 'Agent smoke %')
       + (SELECT COUNT(*) FROM notes WHERE content LIKE 'M2 clone %' OR content LIKE 'Agent smoke %')
       + (SELECT COUNT(*) FROM attachments WHERE name LIKE 'm2-clone-%' OR name LIKE 'agent-readable-%')
-      + (SELECT COUNT(*) FROM \"agentAccessTokens\" WHERE name LIKE 'Agent smoke token %' OR name LIKE 'Agent smoke refreshed token %');
+      + (SELECT COUNT(*) FROM \"agentWorkspaceGrants\" g JOIN \"agentAccessTokens\" t ON t.id=g.\"tokenId\" WHERE name LIKE 'Agent smoke token %' OR name LIKE 'Agent smoke refreshed token %');
   "
 }
 BASELINE_FIXTURE_COUNT="$(fixture_count)"

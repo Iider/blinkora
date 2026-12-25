@@ -96,7 +96,7 @@ Attachments use the local filesystem by default. A superadmin can enable S3-comp
 
 ## Workspace Agent Access
 
-Workspace tokens created under Settings → Basic Information grant external agents scoped access to one Workspace through MCP and allowlisted APIs. They are not account tokens and cannot access other Workspaces. Protect database backups containing token material, and never store a token in source code, skills, scripts, documentation, or Git history.
+Workspace tokens created under Settings → Agent access grant external agents read or read/write access per Workspace through MCP and allowlisted APIs. Each call targets one authorized Workspace. Protect database backups containing token material, and never store a token in source code, skills, scripts, documentation, or Git history.
 
 See [Workspace agent access](docs/WORKSPACE_AGENT_ACCESS.md) for token permissions, MCP setup, downloadable skills, operation logs, and smoke tests.
 

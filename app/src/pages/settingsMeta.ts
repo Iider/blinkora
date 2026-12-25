@@ -15,6 +15,13 @@ export const allSettingMetas: SettingMeta[] = [
     keywords: ['basic', 'information', '基本信息', '基础设置'],
   },
   {
+    key: 'agent',
+    title: 'agent-access',
+    icon: 'tabler:robot',
+    requireAdmin: false,
+    keywords: ['agent', 'key', 'token', 'MCP', '令牌', '工作区', '授权', '访问'],
+  },
+  {
     key: 'prefer',
     title: 'preference',
     icon: 'tabler:settings-2',

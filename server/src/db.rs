@@ -8,12 +8,13 @@ use sqlx::{
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const MAX_CONNECTIONS: u32 = 10;
 const DATABASE_SENTINEL: &str = ".blinkora-sqlite-initialized";
 const REQUIRED_TABLES: &[&str] = &[
     "accounts",
     "agentAccessTokens",
+    "agentWorkspaceGrants",
     "attachments",
     "cache",
     "comments",
@@ -531,6 +532,31 @@ async fn ensure_schema_version(pool: &SqlitePool) -> anyhow::Result<()> {
         migrate_v1_to_v2(pool).await?;
         version = 2;
     }
+    if version == 2 {
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(
+            r#"
+        CREATE TABLE IF NOT EXISTS "agentWorkspaceGrants" (
+          "tokenId" INTEGER NOT NULL REFERENCES "agentAccessTokens"(id) ON DELETE CASCADE,
+          "workspaceId" INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          access TEXT NOT NULL CHECK (access IN ('read', 'write')),
+          PRIMARY KEY ("tokenId", "workspaceId")
+        );
+        CREATE INDEX IF NOT EXISTS agent_grants_workspace ON "agentWorkspaceGrants" ("workspaceId");
+
+        INSERT INTO "agentWorkspaceGrants" ("tokenId", "workspaceId", access)
+        SELECT id, "workspaceId", 'write' FROM "agentAccessTokens" WHERE "workspaceId" IS NOT NULL;
+        DROP INDEX IF EXISTS "agentAccessTokens_accountId_workspaceId_idx";
+        DROP INDEX IF EXISTS "agentAccessTokens_workspaceId_idx";
+        ALTER TABLE "agentAccessTokens" DROP COLUMN "workspaceId";
+        PRAGMA user_version = 3;
+        "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        version = 3;
+    }
     if version < SCHEMA_VERSION {
         bail!(
             "SQLite schema version {version} requires a migration that is not included in this release"
@@ -840,7 +866,7 @@ mod tests {
         cleanup(unknown_dir, unknown_pool).await;
 
         let (version_dir, version_pool) = initialized_pool("future-version").await;
-        sqlx::query("PRAGMA user_version = 3")
+        sqlx::query("PRAGMA user_version = 4")
             .execute(&version_pool)
             .await
             .unwrap();
@@ -864,6 +890,50 @@ mod tests {
             .expect_err("an initialized data directory must never receive a silent empty database");
         assert!(error.to_string().contains("database is missing"));
         let _ = tokio::fs::remove_dir_all(data_dir).await;
+    }
+
+    #[tokio::test]
+    async fn migrates_single_workspace_tokens_and_removes_only_deleted_grants() {
+        let (dir, pool) = initialized_pool("agent-upgrade").await;
+        sqlx::raw_sql(r#"
+            DROP TABLE "agentWorkspaceGrants";
+            ALTER TABLE "agentAccessTokens" ADD COLUMN "workspaceId" INTEGER NOT NULL
+                REFERENCES workspaces(id) ON UPDATE CASCADE ON DELETE CASCADE;
+            CREATE INDEX "agentAccessTokens_accountId_workspaceId_idx" ON "agentAccessTokens" ("accountId","workspaceId");
+            CREATE INDEX "agentAccessTokens_workspaceId_idx" ON "agentAccessTokens" ("workspaceId");
+            INSERT INTO accounts (id,name,password,nickname,role,"updatedAt")
+                VALUES (1,'owner','hash','owner','superadmin',blinkora_now());
+            INSERT INTO workspaces (id,name,"accountId") VALUES (1,'A',1),(2,'B',1);
+            INSERT INTO "agentAccessTokens" (id,name,"tokenHash","accountId","workspaceId","updatedAt")
+                VALUES (7,'agent','fixture',1,1,blinkora_now());
+            PRAGMA user_version = 2;
+        "#).execute(&pool).await.unwrap();
+        init_schema(&pool).await.unwrap();
+        let grants = r#"SELECT "workspaceId",access FROM "agentWorkspaceGrants" WHERE "tokenId"=7"#;
+        assert_eq!(
+            sqlx::query_as::<_, (i32, String)>(grants)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            vec![(1, "write".to_string())]
+        );
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO "agentWorkspaceGrants" VALUES (7,2,'read');
+            DELETE FROM workspaces WHERE id=1;
+        "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_as::<_, (i32, String)>(grants)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            vec![(2, "read".to_string())]
+        );
+        cleanup(dir, pool).await;
     }
 
     #[tokio::test]
@@ -892,6 +962,8 @@ mod tests {
               SET id = (SELECT COALESCE(MAX(id), 0) + 1 FROM "tagsToNote")
               WHERE rowid = NEW.rowid;
             END;
+            DROP TABLE "agentWorkspaceGrants";
+            ALTER TABLE "agentAccessTokens" ADD COLUMN "workspaceId" INTEGER REFERENCES workspaces(id);
             PRAGMA user_version = 1;
             "#,
         )
@@ -903,13 +975,13 @@ mod tests {
         let upgraded = connect(&data_dir).await.unwrap();
         init_schema(&upgraded)
             .await
-            .expect("upgrade schema v1 to v2");
+            .expect("upgrade schema v1 to current");
         assert_eq!(
             sqlx::query_scalar::<_, i64>("PRAGMA user_version")
                 .fetch_one(&upgraded)
                 .await
                 .unwrap(),
-            2
+            SCHEMA_VERSION
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>(

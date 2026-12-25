@@ -1,8 +1,7 @@
 # Blinkora MCP / Skill 接入指南
 
 这些资源只用于安装和加载 Agent Skill，不包含业务数据。任意有效的
-Blinkora 工作区令牌都可以读取和下载它们；真正的笔记、评论、标签访问仍由令牌绑定的
-单个 Workspace 强制隔离。
+Blinkora 工作区令牌都可以读取和下载它们；真正的笔记、评论、标签访问仍由每次请求的工作区授权隔离。
 
 ## 环境变量
 
@@ -15,7 +14,9 @@ export BLINKORA_AGENT_TOKEN="bkws_xxx"
 
 - SSE endpoint: `${BLINKORA_BASE_URL}/sse`
 - 每次请求都带：`Authorization: Bearer ${BLINKORA_AGENT_TOKEN}`
-- 不要传 `workspaceId`，工作区由令牌绑定。
+- 先调用 `getWorkspaceContext`，不传参数。`workspaces` 列出授权的 `id`、`name` 和 `access`。空数组表示没有数据权限。
+- 每次业务调用在 `arguments` 传一个整数 `workspaceId`，只有一个授权时可省略。例如已授权 7 时可用 `{"workspaceId":7,"searchText":"项目"}`。多区分次查询，日志游标按工作区保存。
+- `read` 只允许读取，`write` 允许读写。只在指定的读写区修改内容。附件和 tRPC 请求使用 `X-Workspace-Id` 请求头。权限变化后重新获取上下文。
 
 可用工具：
 
@@ -107,8 +108,8 @@ curl -fsSL \
 
 ## 安全边界
 
-- 工作区令牌只能访问被绑定的单个 Workspace。
+- 每次请求只能访问一个已授权的工作区。
 - 可读写闪念、笔记、待办、评论、笔记引用和 metadata 自定义属性。
 - 可读取标签树；通过正文 hashtag 自动同步标签；可清理 0 引用且无子标签的历史孤标签。
-- 不能访问其他 Workspace、附件写入/管理、备份、配置和管理接口。
+- 不能访问未授权的 Workspace、附件写入/管理、备份、配置和管理接口。
 - 不要把 token 写进仓库、脚本、提交记录或公开日志。

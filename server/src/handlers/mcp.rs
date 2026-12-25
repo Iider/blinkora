@@ -80,11 +80,19 @@ pub async fn messages(
         return (StatusCode::BAD_REQUEST, "No transport found for sessionId").into_response();
     };
 
-    if session.user.auth_session_key() != user.auth_session_key() {
+    if session.user.auth_session_key() != user.auth_session_key()
+        || session.user.agent_token_hash != user.agent_token_hash
+    {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
 
-    let response = handle_json_rpc(state, session.user, payload).await;
+    // Recheck current grants on every POST, including existing SSE sessions.
+    let current = if user.is_workspace_agent() {
+        user
+    } else {
+        session.user
+    };
+    let response = handle_json_rpc(state, current, payload).await;
     if let Some(response) = response {
         let _ = session
             .sender
@@ -166,7 +174,7 @@ fn tool_list(user: &CurrentUser) -> Value {
         {
             json!({
                 "name": "getWorkspaceContext",
-                "description": "Get the current account and workspace bound to this token.",
+                "description": "List authorized workspaces with id, name and access (read or write). Select one with workspaceId.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {}
@@ -421,19 +429,55 @@ fn tool_list(user: &CurrentUser) -> Value {
         },
     ];
 
-    Value::Array(
-        tools
-            .into_iter()
-            .filter(|tool| {
-                tool.get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| user.can_call_mcp_tool(name))
-            })
-            .collect(),
-    )
+    let mut visible = Vec::new();
+    for mut tool in tools {
+        let name = tool["name"].as_str().unwrap_or_default();
+        if !user.can_call_mcp_tool(name) {
+            continue;
+        }
+        if user.is_workspace_agent() {
+            let context = name == "getWorkspaceContext";
+            if !context && user.agent_grants.is_empty() {
+                continue;
+            }
+            let schema = &mut tool["inputSchema"];
+            schema["properties"]["workspaceId"] = json!({
+                "type": "integer",
+                "minimum": 1,
+                "description": "Authorized workspace id from getWorkspaceContext."
+            });
+            if !context && user.agent_grants.len() > 1 {
+                if !schema["required"].is_array() {
+                    schema["required"] = json!([]);
+                }
+                schema["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("workspaceId"));
+            }
+        }
+        visible.push(tool);
+    }
+    Value::Array(visible)
 }
 
 async fn call_tool(state: AppState, user: CurrentUser, tool_name: &str, arguments: Value) -> Value {
+    let mut user = user;
+    if user.is_workspace_agent() {
+        if let Some(value) = arguments.get("workspaceId") {
+            let Some(ws) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return tool_error_response("invalid workspaceId".into());
+            };
+            if user.workspace_id.is_some_and(|id| id != ws) || user.select_workspace(ws).is_err() {
+                return tool_error_response("invalid workspace".into());
+            }
+        }
+        if user.workspace_id.is_none() && tool_name != "getWorkspaceContext" {
+            return tool_error_response(
+                "workspaceId required. Call getWorkspaceContext first.".into(),
+            );
+        }
+    }
     if !user.can_call_mcp_tool(tool_name) {
         return tool_error_response("Forbidden".to_string());
     }
@@ -493,6 +537,19 @@ async fn call_tool(state: AppState, user: CurrentUser, tool_name: &str, argument
 }
 
 async fn get_workspace_context(state: AppState, user: CurrentUser) -> anyhow::Result<Value> {
+    let account = json!({
+        "id": user.id,
+        "name": user.name,
+        "nickname": user.nickname,
+        "role": user.role,
+        "authKind": if user.is_workspace_agent() { "workspaceAgent" } else { "account" },
+        "agentTokenId": user.agent_token_id
+    });
+    if user.is_workspace_agent() && user.workspace_id.is_none() {
+        return Ok(
+            json!({"success":true,"account":account,"workspaces":user.agent_grants,"workspace":null}),
+        );
+    }
     let workspace_id = match user.workspace_id {
         Some(id) => id,
         None => {
@@ -525,14 +582,8 @@ async fn get_workspace_context(state: AppState, user: CurrentUser) -> anyhow::Re
     .await?;
     Ok(json!({
         "success": true,
-        "account": {
-            "id": user.id,
-            "name": user.name,
-            "nickname": user.nickname,
-            "role": user.role,
-            "authKind": if user.is_workspace_agent() { "workspaceAgent" } else { "account" },
-            "agentTokenId": user.agent_token_id
-        },
+        "account": account,
+        "workspaces": user.agent_grants,
         "workspace": {
             "id": row.get::<i32, _>("id"),
             "name": row.get::<String, _>("name"),

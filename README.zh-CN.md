@@ -96,7 +96,7 @@ bun run verify:rust
 
 ## Workspace Agent 接入
 
-设置 → 基本信息中创建的工作区令牌，只授权外部 Agent 通过 MCP 和白名单 API 访问一个 Workspace。它不是账号令牌，也不能访问其他 Workspace。数据库备份可能包含令牌材料，需要按敏感数据保护；不要把令牌写进源码、Skill、脚本、文档或 Git 历史。
+设置 → Agent访问中可创建多个令牌，分别授予工作区只读或读写权限。每次调用只访问一个已授权的工作区。数据库备份可能包含令牌材料，需要按敏感数据保护；不要把令牌写进源码、Skill、脚本、文档或 Git 历史。
 
 令牌权限、MCP 配置、Skill 下载、操作日志和烟测方式见 [Workspace Agent 接入](docs/WORKSPACE_AGENT_ACCESS.md)。
 

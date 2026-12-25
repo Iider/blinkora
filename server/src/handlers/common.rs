@@ -9,6 +9,9 @@ pub async fn workspace_id(ctx: &ProcedureContext) -> anyhow::Result<i32> {
     if let Some(id) = user.workspace_id {
         return Ok(id);
     }
+    if user.is_workspace_agent() {
+        return Err(anyhow!("workspaceId required"));
+    }
     if let Some(id) = sqlx::query_scalar::<_, i32>(
         r#"SELECT id FROM workspaces WHERE "accountId"=$1 AND "isDefault"=true"#,
     )

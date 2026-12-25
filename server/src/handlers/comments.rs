@@ -378,6 +378,8 @@ mod tests {
                 workspace_id: Some(workspace_id),
                 auth_kind: AuthKind::Account,
                 agent_token_id: None,
+                agent_grants: vec![],
+                agent_token_hash: None,
                 agent_permissions: AgentPermissions::full_account(),
             }),
         };

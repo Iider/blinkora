@@ -15,6 +15,7 @@
 ## 产品行为与外部接入
 
 - [笔记状态模型](./NOTE_STATE_LIFECYCLE.md)：闪念、笔记、待办的类型转换、归档、回收站、置顶、回顾、列表交互、卡背和引用展示规则。
+- [Agent访问实施方案](./AGENT_ACCESS_PLAN.md)
 - [Workspace Agent 接入](./WORKSPACE_AGENT_ACCESS.md)：工作区令牌、MCP、skill、操作日志增量查询的用法和安全边界。
 - [Workspace 数据生命周期](./WORKSPACE_DATA_LIFECYCLE.md)：Workspace 删除清理、卡片跨工作区移动、S3 注意事项和残留检查。
 

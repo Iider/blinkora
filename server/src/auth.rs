@@ -29,6 +29,8 @@ pub struct Claims {
 
 #[derive(Debug, Clone)]
 pub struct CurrentUser {
+    pub agent_grants: Vec<WorkspaceGrant>,
+    pub agent_token_hash: Option<String>,
     pub id: i32,
     pub name: String,
     pub nickname: String,
@@ -55,7 +57,26 @@ pub struct AgentPermissions {
     pub tags_read: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceGrant {
+    pub id: i32,
+    pub name: String,
+    pub access: String,
+}
+
 impl CurrentUser {
+    pub fn select_workspace(&mut self, id: i32) -> Result<(), String> {
+        let grant = self
+            .agent_grants
+            .iter()
+            .find(|g| g.id == id)
+            .ok_or("invalid workspace")?;
+        self.workspace_id = Some(id);
+        self.agent_permissions.notes_write &= grant.access == "write";
+        self.agent_permissions.comments_write &= grant.access == "write";
+        Ok(())
+    }
+
     pub fn from_claims(claims: Claims) -> Self {
         Self {
             id: claims.id,
@@ -66,6 +87,8 @@ impl CurrentUser {
             workspace_id: None,
             auth_kind: AuthKind::Account,
             agent_token_id: None,
+            agent_grants: vec![],
+            agent_token_hash: None,
             agent_permissions: AgentPermissions::full_account(),
         }
     }
@@ -89,7 +112,7 @@ impl CurrentUser {
         if !self.is_workspace_agent() {
             return true;
         }
-        self.agent_permissions.allows_procedure(path)
+        self.workspace_id.is_some() && self.agent_permissions.allows_procedure(path)
     }
 
     pub fn can_call_mcp_tool(&self, tool_name: &str) -> bool {
@@ -237,15 +260,17 @@ async fn authenticate_agent_token(
 
     let token_hash = hash_agent_token(token);
     let row = sqlx::query(
-        r#"SELECT t.id, t."accountId", t."workspaceId", t.permissions, a.name, a.nickname, a.role
+        r#"SELECT t.id, t."accountId", t.permissions, a.name, a.nickname, a.role,
+           (SELECT json_group_array(json_object('id',w.id,'name',w.name,'access',g.access))
+            FROM "agentWorkspaceGrants" g JOIN workspaces w ON w.id=g."workspaceId"
+            WHERE g."tokenId"=t.id AND w."accountId"=t."accountId") AS grants
            FROM "agentAccessTokens" t
            JOIN accounts a ON a.id=t."accountId"
-           JOIN workspaces w ON w.id=t."workspaceId" AND w."accountId"=t."accountId"
            WHERE t."tokenHash"=$1
              AND t."revokedAt" IS NULL
              AND (t."expiresAt" IS NULL OR t."expiresAt" > blinkora_now())"#,
     )
-    .bind(token_hash)
+    .bind(&token_hash)
     .fetch_optional(state.pool())
     .await
     .map_err(|_| "Invalid token".to_string())?;
@@ -254,18 +279,40 @@ async fn authenticate_agent_token(
         return Err("Invalid token".to_string());
     };
 
-    let workspace_id = row.get::<i32, _>("workspaceId");
-    if let Some(requested_workspace_id) = workspace_scope(parts)? {
-        if requested_workspace_id != workspace_id {
-            return Err("invalid workspace".to_string());
-        }
-    }
-
+    let grants: Vec<WorkspaceGrant> =
+        serde_json::from_value(row.get("grants")).map_err(|_| "invalid grants")?;
     let token_id = row.get::<i32, _>("id");
-    let permissions = row
-        .try_get::<Value, _>("permissions")
-        .map(AgentPermissions::from_json)
-        .unwrap_or_else(|_| AgentPermissions::workspace_default());
+    let raw = row.get::<Value, _>("permissions");
+    if !raw.is_object() {
+        return Err("invalid permissions".into());
+    }
+    let mut permissions = AgentPermissions::from_json(raw);
+    let writable = grants.iter().any(|g| g.access == "write");
+    permissions.notes_write &= writable;
+    permissions.comments_write &= writable;
+    let target = workspace_scope(parts)?.or_else(|| (grants.len() == 1).then(|| grants[0].id));
+    if target.is_none() && is_agent_readable_file_path(parts.uri.path()) {
+        return Err("workspaceId required".into());
+    }
+    if is_agent_readable_file_path(parts.uri.path()) && !permissions.notes_read {
+        return Err("Forbidden".into());
+    }
+    let mut user = CurrentUser {
+        id: row.get("accountId"),
+        name: row.get("name"),
+        nickname: row.get("nickname"),
+        role: row.get("role"),
+        sub: row.get::<i32, _>("accountId").to_string(),
+        workspace_id: None,
+        agent_grants: grants,
+        agent_token_hash: Some(token_hash),
+        auth_kind: AuthKind::WorkspaceAgent,
+        agent_token_id: Some(token_id),
+        agent_permissions: permissions,
+    };
+    if let Some(ws) = target {
+        user.select_workspace(ws)?;
+    }
 
     let _write_guard = state.write_guard().await;
     sqlx::query(
@@ -276,17 +323,7 @@ async fn authenticate_agent_token(
     .await
     .map_err(|_| "Invalid token".to_string())?;
 
-    Ok(CurrentUser {
-        id: row.get::<i32, _>("accountId"),
-        name: row.get::<String, _>("name"),
-        nickname: row.get::<String, _>("nickname"),
-        role: row.get::<String, _>("role"),
-        sub: row.get::<i32, _>("accountId").to_string(),
-        workspace_id: Some(workspace_id),
-        auth_kind: AuthKind::WorkspaceAgent,
-        agent_token_id: Some(token_id),
-        agent_permissions: permissions,
-    })
+    Ok(user)
 }
 
 fn agent_endpoint_allowed(method: &Method, path: &str) -> bool {

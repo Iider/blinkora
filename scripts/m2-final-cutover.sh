@@ -482,7 +482,7 @@ validate_candidate() {
     fail "candidate failed integrity_check"
   [[ "$(sqlite3 "$db" 'SELECT COUNT(*) FROM pragma_foreign_key_check;')" == "0" ]] || \
     fail "candidate failed foreign_key_check"
-  [[ "$(sqlite3 "$db" 'PRAGMA user_version;')" == "2" ]] || \
+  [[ "$(sqlite3 "$db" 'PRAGMA user_version;')" == "3" ]] || \
     fail "candidate has an unexpected schema version"
   [[ "$(orphan_count "$db")" == "0" ]] || fail "candidate contains orphan rows"
   write_candidate_env

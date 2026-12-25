@@ -49,7 +49,9 @@ Blinkora MCP directly.
 ## Safety
 
 - Never hard-code or print `BLINKORA_AGENT_TOKEN`.
-- Do not pass `workspaceId`; the token already binds every request to one
-  Workspace.
+- Read `structuredContent.workspaces` first. Select an authorized `id` and send
+  it as `arguments.workspaceId` on each business call (optional with one grant).
+  Stop on an empty list. Require `access: "write"` before changes. Use
+  `X-Workspace-Id` for file GETs. Recheck context after a permission change.
 - For card tag changes, edit hashtags in note `content` through
   `updateBlinkora`; do not try to write returned `tags`.

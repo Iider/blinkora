@@ -196,7 +196,6 @@ CREATE TABLE IF NOT EXISTS "agentAccessTokens" (
   "tokenHash" TEXT NOT NULL UNIQUE,
   token TEXT,
   "accountId" INTEGER NOT NULL REFERENCES accounts(id) ON UPDATE CASCADE ON DELETE CASCADE,
-  "workspaceId" INTEGER NOT NULL REFERENCES workspaces(id) ON UPDATE CASCADE ON DELETE CASCADE,
   permissions TEXT NOT NULL DEFAULT '{"notes":["read","write"],"comments":["read","write"],"tags":["read"]}' CHECK (json_valid(permissions)),
   "expiresAt" TEXT,
   "revokedAt" TEXT,
@@ -204,6 +203,14 @@ CREATE TABLE IF NOT EXISTS "agentAccessTokens" (
   "createdAt" TEXT NOT NULL DEFAULT (blinkora_now()),
   "updatedAt" TEXT NOT NULL DEFAULT (blinkora_now())
 );
+
+CREATE TABLE IF NOT EXISTS "agentWorkspaceGrants" (
+  "tokenId" INTEGER NOT NULL REFERENCES "agentAccessTokens"(id) ON DELETE CASCADE,
+  "workspaceId" INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  access TEXT NOT NULL CHECK (access IN ('read', 'write')),
+  PRIMARY KEY ("tokenId", "workspaceId")
+);
+CREATE INDEX IF NOT EXISTS agent_grants_workspace ON "agentWorkspaceGrants" ("workspaceId");
 
 CREATE TABLE IF NOT EXISTS "operationLog" (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,8 +238,6 @@ CREATE TABLE IF NOT EXISTS cache (
   "updatedAt" TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS "agentAccessTokens_accountId_workspaceId_idx" ON "agentAccessTokens" ("accountId", "workspaceId");
-CREATE INDEX IF NOT EXISTS "agentAccessTokens_workspaceId_idx" ON "agentAccessTokens" ("workspaceId");
 CREATE INDEX IF NOT EXISTS "agentAccessTokens_revokedAt_idx" ON "agentAccessTokens" ("revokedAt");
 CREATE INDEX IF NOT EXISTS "attachments_accountId_workspaceId_idx" ON attachments ("accountId", "workspaceId");
 CREATE INDEX IF NOT EXISTS "attachments_noteId_sortOrder_idx" ON attachments ("noteId", "sortOrder");

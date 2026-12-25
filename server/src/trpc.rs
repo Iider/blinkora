@@ -297,6 +297,8 @@ pub fn is_write_procedure(path: &str) -> bool {
     matches!(
         path,
         "agentTokens.create"
+            | "agentTokens.update"
+            | "agentTokens.rotate"
             | "agentTokens.revoke"
             | "attachments.createFolder"
             | "attachments.rename"

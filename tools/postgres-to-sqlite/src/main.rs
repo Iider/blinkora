@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio_postgres::{Client, NoTls};
 
 const SQLITE_SCHEMA: &str = include_str!("../../../db/schema.sqlite.sql");
-const SQLITE_SCHEMA_VERSION: i64 = 2;
+const SQLITE_SCHEMA_VERSION: i64 = 3;
 
 struct TableSpec {
     name: &'static str,
@@ -366,7 +366,14 @@ async fn migrate_while_source_is_locked(
     sqlx::query(&format!("PRAGMA user_version = {SQLITE_SCHEMA_VERSION}"))
         .execute(&pool)
         .await?;
+    // Retain the source column for the row-by-row digest check only.
+    sqlx::query(r#"ALTER TABLE "agentAccessTokens" ADD COLUMN "workspaceId" INTEGER REFERENCES workspaces(id)"#)
+        .execute(&pool).await?;
     insert_all(&pool, &source_tables).await?;
+    sqlx::query(r#"INSERT INTO "agentWorkspaceGrants" ("tokenId", "workspaceId", access)
+        SELECT id, "workspaceId", 'write' FROM "agentAccessTokens" WHERE "workspaceId" IS NOT NULL;"#)
+        .execute(&pool)
+        .await?;
 
     stage("verify-rows");
     for (spec, source_rows) in &source_tables {
@@ -388,6 +395,9 @@ async fn migrate_while_source_is_locked(
             source_digest.table, source_digest.count, source_digest.sha256
         );
     }
+    sqlx::query(r#"ALTER TABLE "agentAccessTokens" DROP COLUMN "workspaceId""#)
+        .execute(&pool)
+        .await?;
     verify_sqlite(&pool).await?;
     verify_local_attachment_files(&args.data_dir, &source_tables)?;
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -785,7 +795,8 @@ async fn verify_logical_relationships(pool: &SqlitePool) -> Result<()> {
         (
             "workspace_token_scope",
             r#"SELECT COUNT(*) FROM "agentAccessTokens" token
-               JOIN workspaces w ON w.id=token."workspaceId"
+               JOIN "agentWorkspaceGrants" g ON g."tokenId"=token.id
+               JOIN workspaces w ON w.id=g."workspaceId"
                WHERE token."accountId"<>w."accountId""#,
         ),
         (

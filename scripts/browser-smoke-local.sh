@@ -206,7 +206,7 @@ SOURCE_WORKSPACE_ID="$(sqlite3 "$DB_PATH" "SELECT id FROM workspaces WHERE name 
     + (SELECT count(*) FROM notes WHERE content LIKE 'browser disposable cascade note %')
     + (SELECT count(*) FROM comments WHERE content LIKE 'browser disposable cascade comment %')
     + (SELECT count(*) FROM attachments WHERE name LIKE 'browser-disposable-workspace-%')
-    + (SELECT count(*) FROM \"agentAccessTokens\" WHERE name LIKE 'browser disposable token %');
+    + (SELECT count(*) FROM \"agentWorkspaceGrants\" g JOIN \"agentAccessTokens\" t ON t.id=g.\"tokenId\" WHERE name LIKE 'browser disposable token %');
 ")" == "0" ]] || {
   echo "error: browser smoke left data behind after deleting its disposable Workspace" >&2
   exit 1

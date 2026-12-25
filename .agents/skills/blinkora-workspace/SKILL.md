@@ -5,7 +5,7 @@ description: Use when an agent needs workspace-scoped access to Blinkora notes, 
 
 # Blinkora Workspace
 
-Operate one authorized Blinkora workspace from an external Agent such as Codex, OpenClaw, Pi Agent, or Hermes.
+Operate one authorized Blinkora workspace at a time from an external Agent such as Codex, OpenClaw, Pi Agent, or Hermes.
 
 ## Environment
 
@@ -42,7 +42,9 @@ Prefer Blinkora MCP over raw HTTP.
 - Message endpoint is returned by the SSE `endpoint` event.
 - Authenticate every MCP request with `Authorization: Bearer ${BLINKORA_AGENT_TOKEN}`.
 
-The token is bound to exactly one workspace. Do not pass or invent `workspaceId`; scoped tokens use their bound workspace.
+Start with `getWorkspaceContext` and empty arguments. Its `workspaces` array contains authorized `id`, `name` and `access` (`read` or `write`). An empty list means no data access. Never infer a workspace from an account default.
+Pass the selected integer `workspaceId` in each business tool's arguments. It is required for multiple grants and optional for a single grant. Examples below omit it for single-workspace use. For example, if id 7 is authorized, use `{"workspaceId":7,"searchText":"project"}`. For attachments send `X-Workspace-Id: 7` and the same bearer token to the configured Blinkora server.
+Use only one workspace per call. Ask which target to use when ambiguous. Keep cursors and data separate. A `read` grant forbids all writes including comment, reference and tag changes. Only perform requested writes with a `write` grant. Recheck context on denial or a scope change. Never retry against another workspace automatically.
 
 The bundled `references/mcp-guide.md` is the concise setup and safety guide.
 For a direct script client with no first-class MCP wrapper, use
@@ -59,7 +61,7 @@ Available note types:
 
 Prefer these MCP tools:
 
-- `getWorkspaceContext`: confirm the account and workspace bound to the token before large writes.
+- `getWorkspaceContext`: confirm the account and authorized workspaces before large writes.
 - `searchBlinkora`: read notes with `page` and `size`; always paginate for broad reads.
 - `getBlinkora`: read one note by `id`.
 - `upsertBlinkora`: create a flash thought, note, or todo. Hashtags in `content` create and sync tags.
