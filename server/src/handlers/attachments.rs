@@ -754,7 +754,14 @@ mod tests {
             }),
         )
         .await;
-        assert!(result.is_err());
+        let error = result.expect_err("the second move must hit the database trigger");
+        assert!(
+            error
+                .root_cause()
+                .to_string()
+                .contains("forced attachment move failure"),
+            "{error:#}"
+        );
         assert!(tokio::fs::try_exists(&first_path).await.unwrap());
         assert!(tokio::fs::try_exists(&second_path).await.unwrap());
         assert!(
@@ -793,7 +800,14 @@ mod tests {
         .unwrap();
 
         let result = delete_ids(cloned_context(&fixture), vec![attachment_id]).await;
-        assert!(result.is_err());
+        let error = result.expect_err("the delete must hit the database trigger");
+        assert!(
+            error
+                .root_cause()
+                .to_string()
+                .contains("forced attachment delete failure"),
+            "{error:#}"
+        );
         assert!(tokio::fs::try_exists(&physical_path).await.unwrap());
         let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attachments WHERE id=$1")
             .bind(attachment_id)

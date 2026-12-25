@@ -2483,7 +2483,7 @@ mod tests {
         .await
         .unwrap();
 
-        upsert(
+        let error = upsert(
             fixture.ctx.clone(),
             json!({
                 "id": note_id,
@@ -2493,6 +2493,13 @@ mod tests {
         )
         .await
         .expect_err("attachment delete failure must roll back the entire note update");
+        assert!(
+            error
+                .root_cause()
+                .to_string()
+                .contains("forced attachment delete failure"),
+            "{error:#}"
+        );
 
         assert_eq!(tokio::fs::read(&file_path).await.unwrap(), b"restore me");
         assert_eq!(

@@ -715,6 +715,8 @@ async fn write_operation_journal(
         .await?;
     set_private_file_permissions(&temporary_path).await?;
     file.write_all(&bytes).await?;
+    // Observe any pending Tokio write error before publishing the journal.
+    file.flush().await?;
     file.sync_all().await?;
     drop(file);
     fs::rename(&temporary_path, &journal_path).await?;
@@ -749,10 +751,25 @@ async fn set_private_file_permissions(path: &Path) -> anyhow::Result<()> {
 
 async fn sync_directory(path: &Path) -> anyhow::Result<()> {
     let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || std::fs::File::open(path)?.sync_all())
-        .await
-        .context("join directory sync task")??;
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // CreateFileW needs this flag for a directory handle, and
+            // FlushFileBuffers requires write access on that handle.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        options
+            .open(path)
+            .context("open attachment operation journal directory")?
+            .sync_all()
+            .context("sync attachment operation journal directory")
+    })
+    .await
+    .context("join directory sync task")?
 }
 
 async fn create_private_dir(path: &Path) -> anyhow::Result<()> {
@@ -952,6 +969,19 @@ mod tests {
         rollback_attachment_moves(vec![staged]).await.unwrap();
         assert_eq!(fs::read(&old_path).await.unwrap(), b"move bytes");
         assert!(!fs::try_exists(&new_path).await.unwrap());
+        let staged = stage_attachment_move(
+            &fixture.ctx,
+            1,
+            "/api/file/source.txt",
+            "/api/file/nested/target.txt",
+            false,
+        )
+        .await
+        .unwrap();
+        finalize_attachment_moves(vec![staged]).await.unwrap();
+        assert!(!fs::try_exists(&old_path).await.unwrap());
+        assert_eq!(fs::read(&new_path).await.unwrap(), b"move bytes");
+        assert_journal_empty(&fixture.ctx.state).await;
         fixture.cleanup().await;
     }
 
@@ -977,6 +1007,72 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&old_path).await.unwrap(), b"source bytes");
         assert_eq!(fs::read(&new_path).await.unwrap(), b"target bytes");
+        fixture.cleanup().await;
+    }
+
+    async fn assert_journal_empty(state: &AppState) {
+        let mut entries = fs::read_dir(operation_journal_dir(state)).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
+        assert_eq!(
+            recover_pending_attachment_operations(state).await.unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_recovery_handles_journal_before_staging_and_partial_write() {
+        let fixture = HandlerTestFixture::new("journal-before-staging").await;
+        let state = &fixture.ctx.state;
+        let api_path = "/api/file/测试文件.txt";
+        seed_attachment(&fixture, api_path).await;
+        let original = fixture.data_dir.join("files/测试文件.txt");
+        create_private_dir(original.parent().unwrap())
+            .await
+            .unwrap();
+        fs::write(&original, b"original bytes").await.unwrap();
+        let path = write_operation_journal(
+            state,
+            &AttachmentOperationJournal::DeleteLocal {
+                api_path: api_path.to_string(),
+                staged_name: uuid::Uuid::new_v4().to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(fs::try_exists(path).await.unwrap());
+        fs::write(operation_journal_dir(state).join(".partial.tmp"), b"{")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            recover_pending_attachment_operations(state).await.unwrap(),
+            1
+        );
+        assert_eq!(fs::read(original).await.unwrap(), b"original bytes");
+        assert_journal_empty(state).await;
+        fixture.cleanup().await;
+    }
+
+    #[tokio::test]
+    async fn journal_creation_failure_keeps_the_original_attachment() {
+        let fixture = HandlerTestFixture::new("journal-blocked").await;
+        let api_path = "/api/file/keep.txt";
+        seed_attachment(&fixture, api_path).await;
+        let original = fixture.data_dir.join("files/keep.txt");
+        create_private_dir(original.parent().unwrap())
+            .await
+            .unwrap();
+        fs::write(&original, b"keep me").await.unwrap();
+        let blocked = operation_journal_dir(&fixture.ctx.state);
+        fs::write(&blocked, b"not a directory").await.unwrap();
+
+        let result = stage_attachment_deletions(&fixture.ctx, &[api_path.to_string()]).await;
+        assert!(result.is_err());
+        assert_eq!(fs::read(original).await.unwrap(), b"keep me");
+        assert_eq!(fs::read(blocked).await.unwrap(), b"not a directory");
+        assert!(attachment_path_exists(&fixture.ctx.state, api_path)
+            .await
+            .unwrap());
         fixture.cleanup().await;
     }
 
@@ -1022,6 +1118,7 @@ mod tests {
             1
         );
         assert!(!fs::try_exists(&file_path).await.unwrap());
+        assert_journal_empty(&fixture.ctx.state).await;
         fixture.cleanup().await;
     }
 
@@ -1081,6 +1178,7 @@ mod tests {
         );
         assert!(!fs::try_exists(&old_path).await.unwrap());
         assert_eq!(fs::read(&new_path).await.unwrap(), b"recover move bytes");
+        assert_journal_empty(&fixture.ctx.state).await;
         fixture.cleanup().await;
     }
 }

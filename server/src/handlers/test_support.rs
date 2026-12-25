@@ -88,8 +88,20 @@ impl HandlerTestFixture {
     pub async fn cleanup(self) {
         drop(self.ctx);
         self.pool.close().await;
-        tokio::fs::remove_dir_all(self.data_dir)
-            .await
-            .expect("remove handler test database");
+        remove_test_dir(&self.data_dir).await;
+    }
+}
+
+pub(crate) async fn remove_test_dir(path: &std::path::Path) {
+    // A SQLite worker can briefly retain a file handle after the pool closes.
+    // Retry only Windows ERROR_SHARING_VIOLATION and surface all other failures.
+    for attempt in 0..=5 {
+        match tokio::fs::remove_dir_all(path).await {
+            Ok(()) => return,
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) && attempt < 5 => {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("remove handler test database: {error:?}"),
+        }
     }
 }

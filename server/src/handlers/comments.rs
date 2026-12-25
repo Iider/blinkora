@@ -457,7 +457,7 @@ mod tests {
     async fn cleanup(fixture: ConvertTodoFixture) {
         drop(fixture.ctx);
         fixture.pool.close().await;
-        tokio::fs::remove_dir_all(fixture.data_dir).await.unwrap();
+        crate::handlers::test_support::remove_test_dir(&fixture.data_dir).await;
     }
 
     #[tokio::test]
