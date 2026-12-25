@@ -191,6 +191,7 @@ export const BlinkoraEditor = observer(({ mode, onSended, onHeightChange, isInDi
           blinkora.updateTicker++
         } else {
           if (!blinkora.curSelectedNote) return;
+          // Omit metadata so a content edit preserves import details and separately saved properties.
           const updatedNote = await blinkora.upsertNote.call({
             id: blinkora.curSelectedNote.id,
             type: noteType,
@@ -200,7 +201,6 @@ export const BlinkoraEditor = observer(({ mode, onSended, onHeightChange, isInDi
             attachments: files.map(i => { return { name: i.name, path: i.uploadPath, size: i.size, type: i.type } }),
             deletedAttachmentPaths,
             references,
-            metadata,
             refresh: true // Ensure list is refreshed after update
           })
           blinkora.curSelectedNote.content = content
