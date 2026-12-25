@@ -105,8 +105,8 @@ type ApiAgentToken = {
   token?: string;
 };
 
-type NoteListResponse = Note[] | {
-  items: Note[];
+type ListResponse<T> = T[] | {
+  items: T[];
   total: number;
   page: number;
   size: number;
@@ -123,7 +123,7 @@ export type BlinkoraTrpcClient = {
     revoke: Mutation<ApiAgentToken>;
   }>;
   attachments: ProcedureMap<{
-    list: Query<ResourceType[]>;
+    list: Query<ListResponse<ResourceType>>;
     createFolder: Mutation<SuccessResult & { folderName: string; folderPath: string }>;
     rename: Mutation<SuccessResult>;
     move: Mutation<SuccessResult>;
@@ -156,7 +156,7 @@ export type BlinkoraTrpcClient = {
     upload: Mutation<ApiFont>;
   }>;
   notes: ProcedureMap<{
-    list: Mutation<NoteListResponse>;
+    list: Mutation<ListResponse<Note>>;
     listByIds: Mutation<Note[]>;
     detail: Mutation<Note | null>;
     dailyReviewNoteList: Query<Note[]>;

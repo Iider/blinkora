@@ -289,11 +289,12 @@ export class PromisePageState<T extends (...args: any) => Promise<any>, U = Retu
           this.setValue(items as PageValue<U>);
         } else {
           //@ts-ignore
-          // Fix: Deduplicate items when concatenating pages to avoid duplicate display
-          const existingMap = new Map(this.value!.map(item => [item.id, item]));
+          // Virtual resource folders have no database ID. Preserve each one.
+          const existingMap = new Map(this.value!.map(item => [item.id ?? item, item]));
           items.forEach(item => {
-            if (!existingMap.has(item.id)) {
-              existingMap.set(item.id, item);
+            const key = item.id ?? item;
+            if (!existingMap.has(key)) {
+              existingMap.set(key, item);
             }
           });
           this.setValue(Array.from(existingMap.values()) as PageValue<U>);

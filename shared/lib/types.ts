@@ -77,6 +77,7 @@ export type LinkInfo = {
 };
 
 export type ResourceType = Attachment & {
+  noteTitle?: string | null;
   isFolder?: boolean;
   folderName?: string;
 };

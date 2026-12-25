@@ -102,12 +102,6 @@ export const GlobalSearch = observer(({ isOpen, onOpenChange }: GlobalSearchProp
         clearSearchState(blinkoraStore);
         clearSearchFiltersFromUrl();
         blinkoraStore.noteList.resetAndCall({ page: 1, size: 20 });
-        blinkoraStore.resourceList.resetAndCall({
-          page: 1,
-          size: 20,
-          searchText: '',
-          folder: undefined,
-        });
         blinkoraStore.updateTicker++
       }
     },
@@ -152,6 +146,7 @@ export const GlobalSearch = observer(({ isOpen, onOpenChange }: GlobalSearchProp
           size: 20,
           searchText: query.replace(/^#/, ''),
           folder: undefined,
+          includeNoteTitle: true,
         });
 
         const matchingSettings = allSettingMetas
@@ -161,7 +156,7 @@ export const GlobalSearch = observer(({ isOpen, onOpenChange }: GlobalSearchProp
 
         store.searchResults = {
           notes: notes || [],
-          resources: (resources || []).filter(r => r.name !== '.folder'),
+          resources: (Array.isArray(resources) ? resources : resources.items).filter(r => r.name !== '.folder'),
           settings: matchingSettings,
           tags: [],
         };
@@ -235,8 +230,8 @@ export const GlobalSearch = observer(({ isOpen, onOpenChange }: GlobalSearchProp
   );
 
   const renderResourceItem = (resource: ResourceType) => (
-    <div key={resource.id} className="hover:bg-default-100 rounded-md cursor-pointer transition-colors" onClick={() => navigateToResource(resource)}>
-      <ResourceItemPreview item={resource} onClick={() => navigateToResource(resource)} showExtraInfo={true} showAssociationIcon={true} className="hover:bg-transparent" />
+    <div key={resource.id} className="hover:bg-default-100 rounded-md transition-colors">
+      <ResourceItemPreview item={resource} onClick={() => navigateToResource(resource)} onOpenNote={() => onOpenChange(false)} />
     </div>
   );
 

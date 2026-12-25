@@ -17,12 +17,14 @@ import { useNavigate } from "react-router-dom";
 const Page = observer(() => {
   const navigate = useNavigate();
   const resourceStore = RootStore.Get(ResourceStore);
-  const { t } = useTranslation();
+  resourceStore.use();
+  const { resourceList } = resourceStore;
+  const { t, i18n } = useTranslation();
   const resources = useMemo(() => {
-    const allResources = toJS(resourceStore.blinkora.resourceList.value) || [];
+    const allResources = toJS(resourceList.value) || [];
     // Filter out .folder placeholder files
     return allResources.filter(resource => resource.name !== '.folder');
-  }, [resourceStore.blinkora.resourceList.value]);
+  }, [resourceList.value]);
 
   const selectedItems = resourceStore.selectedItems;
 
@@ -42,8 +44,6 @@ const Page = observer(() => {
     return ['Root', ...resourceStore.currentFolder.split('/')];
   }, [resourceStore.currentFolder]);
 
-  resourceStore.use();
-
   return (
     <>
       <DragDropContext onDragEnd={resourceStore.handleDragEnd}>
@@ -52,8 +52,12 @@ const Page = observer(() => {
           onBottom={resourceStore.loadNextPage}
           className="md:px-6 h-[calc(100%_-_5px)] md:h-[calc(100vh_-_100px)] px-2 md:max-w-[1000px] w-full overflow-x-hidden mx-auto"
         >
-          <div className="flex items-center justify-between ">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
+              <span className="text-sm text-default-600 tabular-nums" role="status">
+                {!(resourceList.isLoading && resourceList.page === 1) &&
+                  t('resource-workspace-total', { total: resourceList.total.toLocaleString(i18n.language) })}
+              </span>
               <AnimatePresence mode="wait">
                 {resourceStore.currentFolder && (
                   <motion.div
@@ -68,25 +72,13 @@ const Page = observer(() => {
                       duration: 0.15
                     }}
                   >
-                    <Breadcrumbs variant="solid" className="ml-[-8px]" size='lg'>
+                    <Breadcrumbs variant="solid" size="sm">
                       {folderBreadcrumbs.map((folder, index) => (
                         <BreadcrumbItem
-                          key={folder}
-                          onPress={() => {
-                            if (index === 0) {
-                              resourceStore.navigateBack(navigate);
-                            } else {
-                              const currentPathSegments = resourceStore.currentFolder?.split('/') || [];
-                              const clickedPathLevel = index;
-                              const stepsToGoBack = currentPathSegments.length - clickedPathLevel;
-
-                              for (let i = 0; i < stepsToGoBack; i++) {
-                                resourceStore.navigateBack(navigate);
-                              }
-                            }
-                          }}
+                          key={index}
+                          onPress={() => resourceStore.navigateToFolder(folderBreadcrumbs.slice(1, index + 1).join('/'), navigate)}
                         >
-                          {folder === 'Root' ? t('resource-root') : folder}
+                          {index === 0 ? t('resource-root') : folder}
                         </BreadcrumbItem>
                       ))}
                     </Breadcrumbs>
@@ -95,7 +87,7 @@ const Page = observer(() => {
               </AnimatePresence>
             </div>
 
-            <div className="flex items-center gap-2 mt-2 ">
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
               <motion.div
                 initial={{ x: 20, opacity: 0 }}
                 animate={{ x: 0, opacity: 1 }}
@@ -175,7 +167,7 @@ const Page = observer(() => {
           </div>
 
           <LoadingAndEmpty
-            isLoading={resourceStore.blinkora.resourceList.isLoading}
+            isLoading={resourceList.isLoading}
             isEmpty={!resources.length}
             emptyMessage={t('no-resources-found')}
           />
@@ -195,7 +187,7 @@ const Page = observer(() => {
                         index={index}
                         isSelected={selectedItems.has(item.id!)}
                         onSelect={resourceStore.toggleSelect}
-                        onFolderClick={(folder) => resourceStore.navigateToFolder(folder, navigate)}
+                        onFolderClick={(folder) => resourceStore.navigateToFolder([...folderBreadcrumbs.slice(1), folder].join('/'), navigate)}
                       />
                     ))}
                     {provided.placeholder}

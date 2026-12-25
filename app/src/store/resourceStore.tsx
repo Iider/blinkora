@@ -1,12 +1,13 @@
 import { Store } from "./standard/base";
 import { makeAutoObservable } from "mobx";
-import { useLocation, useSearchParams, useNavigate } from "react-router-dom";
+import { useSearchParams, type NavigateFunction } from "react-router-dom";
 import { BlinkoraStore } from "./blinkoraStore";
+import { WorkspaceStore } from "./workspace";
 import { RootStore } from ".";
 import { ResourceType } from "@shared/lib/types";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { api } from "@/lib/trpc";
-import { PromiseCall } from "./standard/PromiseState";
+import { PromiseCall, PromisePageState } from "./standard/PromiseState";
 import { t } from "i18next";
 import { ToastPlugin } from "./module/Toast/Toast";
 import { DialogStore } from "./module/Dialog";
@@ -25,13 +26,12 @@ export class ResourceStore implements Store {
     makeAutoObservable(this);
   }
 
-  get blinkora() {
-    return RootStore.Get(BlinkoraStore);
-  }
-
-  setCurrentFolder = (folder: string | null) => {
-    this.currentFolder = folder;
-  }
+  // The editor's resource picker has its own search and pagination state.
+  resourceList = new PromisePageState({
+    function: async ({ page, size, folder }) => api.attachments.list.query({
+      page, size, folder, includeNoteTitle: true, includePageInfo: page === 1,
+    }),
+  });
 
   selectAllFiles = (resources: ResourceType[]) => {
     this.selectedItems.clear();
@@ -57,14 +57,16 @@ export class ResourceStore implements Store {
   }
 
   loadResources = (folder?: string) => {
+    this.currentFolder = folder || null;
     this.clearSelection();
-    this.blinkora.resourceList.resetAndCall({
+    this.resourceList.setValue(null);
+    this.resourceList.resetAndCall({
       folder: folder || undefined,
     });
   }
 
   loadNextPage = () => {
-    this.blinkora.resourceList.callNextPage({
+    this.resourceList.callNextPage({
       folder: this.currentFolder || undefined,
     });
   }
@@ -74,15 +76,15 @@ export class ResourceStore implements Store {
 
     const { source, destination } = result;
 
-    const destItem = this.blinkora.resourceList.value?.[destination.index];
+    const destItem = this.resourceList.value?.[destination.index];
     if (!destItem?.isFolder) return;
 
     const itemsToMove = Array.from(this.selectedItems).map(id =>
-      this.blinkora.resourceList.value?.find(item => item.id === Number(id))
+      this.resourceList.value?.find(item => item.id === Number(id))
     ).filter((item): item is NonNullable<typeof item> => item != null);
 
     if (itemsToMove.length === 0) {
-      const draggedItem = this.blinkora.resourceList.value?.[source.index];
+      const draggedItem = this.resourceList.value?.[source.index];
       if (!draggedItem) return;
       itemsToMove.push(draggedItem);
     }
@@ -107,32 +109,8 @@ export class ResourceStore implements Store {
     this.clearSelection();
   };
 
-  navigateToFolder = async (folderName: string, navigate: any) => {
-    const newPath = this.currentFolder
-      ? `${this.currentFolder}/${folderName}`
-      : folderName;
-
-    this.setCurrentFolder(newPath);
-    this.loadResources(newPath);
-
-    await navigate(`/resources?folder=${encodeURIComponent(newPath)}`);
-  }
-
-  navigateBack = async (navigate: any) => {
-    if (!this.currentFolder) return;
-
-    const folders = this.currentFolder.split('/');
-    folders.pop();
-    const parentFolder = folders.join('/');
-
-    this.setCurrentFolder(parentFolder || null);
-    this.loadResources(parentFolder || undefined);
-
-    if (parentFolder) {
-      await navigate(`/resources?folder=${encodeURIComponent(parentFolder)}`);
-    } else {
-      await navigate('/resources');
-    }
+  navigateToFolder = (path: string, navigate: NavigateFunction) => {
+    navigate(path ? `/resources?folder=${encodeURIComponent(path)}` : '/resources');
   }
 
   setContextMenuResource = (resource: ResourceType | null) => {
@@ -149,23 +127,16 @@ export class ResourceStore implements Store {
 
   use() {
     const [searchParams] = useSearchParams();
-
-    useEffect(() => {
-      const folder = searchParams.get('folder');
-      if (folder !== this.currentFolder) {
-        this.setCurrentFolder(folder);
-        this.loadResources(folder || undefined);
-      }
-    }, [searchParams]);
-
-    useEffect(() => {
-      this.loadResources(this.currentFolder || undefined);
-    }, [this.refreshTicker]);
+    const folder = searchParams.get('folder');
+    const workspaceId = RootStore.Get(WorkspaceStore).workspaceId;
+    const updateTicker = RootStore.Get(BlinkoraStore).updateTicker;
+    useLayoutEffect(() => {
+      this.loadResources(folder || undefined);
+    }, [folder, workspaceId, this.refreshTicker, updateTicker]);
   }
 
   handleNewFolder = () => {
-    const blinkora = RootStore.Get(BlinkoraStore);
-    const currentResources = blinkora.resourceList.value || [];
+    const currentResources = this.resourceList.value || [];
 
     RootStore.Get(DialogStore).setData({
       isOpen: true,

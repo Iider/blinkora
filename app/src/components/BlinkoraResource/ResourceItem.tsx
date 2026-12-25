@@ -7,6 +7,7 @@ import { FileIcons } from '@/components/Common/AttachmentRender/FileIcon';
 import { memo, useCallback, useMemo } from 'react';
 import { Draggable, Droppable } from 'react-beautiful-dnd-next';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { type ResourceType } from '@shared/lib/types';
 import { ResourceContextMenu } from './ResourceContextMenu';
 import { RootStore } from '@/store';
@@ -25,12 +26,14 @@ import { WorkspaceStore } from '@/store/workspace';
 export const ResourceItemPreview = ({
   item,
   onClick,
+  onOpenNote,
   showExtraInfo = true,
   showAssociationIcon = true,
   className = '',
 }: {
   item: ResourceType;
   onClick?: () => void;
+  onOpenNote?: () => void;
   showExtraInfo?: boolean;
   showAssociationIcon?: boolean;
   className?: string;
@@ -38,6 +41,9 @@ export const ResourceItemPreview = ({
   const { t } = useTranslation();
   const isImage = item.type?.startsWith('image/');
   const isS3File = item.path?.includes('s3file');
+  const noteTitle = item.noteId && item.noteTitle !== undefined
+    ? item.noteTitle || t('resource-untitled-note', { id: item.noteId })
+    : null;
 
   const fileNameAndExt = useMemo(() => {
     const lastDotIndex = item.name.lastIndexOf('.');
@@ -51,7 +57,7 @@ export const ResourceItemPreview = ({
   }, [item.name]);
 
   return (
-    <div className={`w-full flex items-center gap-2 p-2 rounded-md cursor-pointer group ${className}`} onClick={onClick}>
+    <div className={`@container flex min-w-0 w-full items-center gap-2 p-2 rounded-md group ${onClick ? 'cursor-pointer' : ''} ${className}`} onClick={onClick}>
       {isImage ? (
         <PhotoProvider>
           <PhotoView src={withBlinkoraFileAccessToken(
@@ -59,37 +65,57 @@ export const ResourceItemPreview = ({
             RootStore.Get(UserStore).tokenData.value?.token,
             RootStore.Get(WorkspaceStore).workspaceId,
           )}>
-            <div>
+            <div className="shrink-0 cursor-pointer">
               <ImageThumbnailRender src={item.path} className="!w-[28px] !h-[28px] object-cover rounded" />
             </div>
           </PhotoView>
         </PhotoProvider>
       ) : (
-        <div className="w-[28px] h-[28px] flex items-center justify-center">
+        <div className="w-[28px] h-[28px] shrink-0 flex items-center justify-center">
           <FileIcons path={item.path} size={28} />
         </div>
       )}
-      <div className="flex-1 min-w-0">
-        <div className="font-medium text-sm flex items-center gap-2">
-          <span className="max-w-[100px] truncate md:max-w-[250px]">{fileNameAndExt.name}</span>
-          {isS3File && showExtraInfo && (
-            <Tooltip content={t('cloud-file')}>
-              <Icon icon="fluent-color:cloud-16" className="w-4 h-4" />
-            </Tooltip>
-          )}
-          {showAssociationIcon && !item.noteId && showExtraInfo && (
-            <Tooltip content={t('no-note-associated')}>
-              <Icon icon="ic:twotone-no-backpack" className="w-4 h-4 text-yellow-500" />
-            </Tooltip>
-          )}
-        </div>
-        {showExtraInfo && (
-          <div className="text-xs text-gray-500 flex items-center gap-2 my-1">
-            <span className="rounded-md px-1.5 py-0.5 bg-default-100 text-default-600">{fileNameAndExt.ext}</span>
-            {filesize(Number(item.size))} · {dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}
+      <div className="flex min-w-0 flex-1 flex-col gap-1 @lg:flex-row @lg:items-center @lg:gap-6">
+        <div className="min-w-0 flex-1">
+          <div className="font-medium text-sm flex items-center gap-2">
+            <span className="truncate" title={item.name}>{fileNameAndExt.name}</span>
+            {isS3File && showExtraInfo && (
+              <Tooltip content={t('cloud-file')}>
+                <Icon icon="fluent-color:cloud-16" className="w-4 h-4" />
+              </Tooltip>
+            )}
+            {showAssociationIcon && !item.noteId && showExtraInfo && (
+              <Tooltip content={t('no-note-associated')}>
+                <Icon icon="ic:twotone-no-backpack" className="w-4 h-4 text-yellow-500" />
+              </Tooltip>
+            )}
           </div>
+          {showExtraInfo && (
+            <div className="text-xs text-default-500 flex flex-wrap items-center gap-x-2 gap-y-1 mt-1">
+              {fileNameAndExt.ext && <span className="max-w-20 truncate rounded-md px-1.5 py-0.5 bg-default-100 text-default-600">{fileNameAndExt.ext}</span>}
+              <span>{filesize(Number(item.size))}</span>
+              <span>{dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</span>
+            </div>
+          )}
+          {!showExtraInfo && <div className="text-xs text-gray-500">{dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</div>}
+        </div>
+        {noteTitle && (
+          <Link
+            to={`/detail?id=${item.noteId}`}
+            title={noteTitle}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenNote?.();
+            }}
+            className="flex min-w-0 items-center gap-1.5 rounded-sm text-sm text-default-700 hover:text-foreground hover:underline focus-visible:outline-2 @lg:w-[42%] @lg:flex-col @lg:items-start @lg:gap-1"
+          >
+            <span className="flex shrink-0 items-center gap-1 text-xs text-default-500">
+              <Icon icon="ri:file-text-line" className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="sr-only @sm:not-sr-only">{t('resource-note')}</span>
+            </span>
+            <span className="max-w-full truncate">{noteTitle}</span>
+          </Link>
         )}
-        {!showExtraInfo && <div className="text-xs text-gray-500">{dayjs(item.createdAt).format('YYYY-MM-DD HH:mm')}</div>}
       </div>
     </div>
   );
@@ -127,30 +153,7 @@ const getCardClassName = (isDragging?: boolean, isDraggingOver?: boolean) => {
 };
 
 const ResourceCard = observer(({ item, isSelected, onSelect, isDragging, isDraggingOver }: ResourceCardProps) => {
-  const { t } = useTranslation();
   const resourceStore = RootStore.Get(ResourceStore);
-  const isImage =
-    item.type?.startsWith('image/') ||
-    item.name?.endsWith('.jpg') ||
-    item.name?.endsWith('.png') ||
-    item.name?.endsWith('.jpeg') ||
-    item.name?.endsWith('.gif') ||
-    item.name?.endsWith('.bmp') ||
-    item.name?.endsWith('.tiff') ||
-    item.name?.endsWith('.ico') ||
-    item.name?.endsWith('.webp');
-
-  const fileNameAndExt = useMemo(() => {
-    const fileName = toJS(item.name);
-    const lastDotIndex = fileName.lastIndexOf('.');
-    if (lastDotIndex === -1) return { name: fileName, ext: '' };
-    return {
-      name: fileName.substring(0, lastDotIndex),
-      ext: fileName.substring(lastDotIndex + 1),
-    };
-  }, [item.name]);
-
-  const isS3File = useMemo(() => item.path?.includes('s3file'), [item.path]);
 
   const handleContextMenu = useCallback(() => {
     resourceStore.setContextMenuResource(_.cloneDeep(item));
@@ -178,7 +181,7 @@ const ResourceCard = observer(({ item, isSelected, onSelect, isDragging, isDragg
 
   return (
     <Card {...cardProps} shadow="none">
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-1 sm:gap-4">
         <Checkbox isSelected={isSelected} onChange={() => onSelect(item.id!)} className="z-10" />
         <ResourceItemPreview item={item} />
         <ResourceContextMenu onTrigger={handleContextMenu} />
@@ -256,6 +259,8 @@ export const MemoizedResourceItem = memo(ResourceItem, (prevProps, nextProps) =>
     prevItem.id === nextItem.id &&
     prevItem.name === nextItem.name &&
     prevItem.path === nextItem.path &&
+    prevItem.noteId === nextItem.noteId &&
+    prevItem.noteTitle === nextItem.noteTitle &&
     prevItem.size === nextItem.size &&
     prevProps.isSelected === nextProps.isSelected &&
     prevProps.index === nextProps.index

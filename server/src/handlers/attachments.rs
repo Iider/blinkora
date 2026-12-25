@@ -20,13 +20,31 @@ pub fn register(registry: &mut HashMap<&'static str, ProcedureHandler>) {
     registry.insert("attachments.deleteMany", delete_many);
 }
 
+// Folder placeholders are needed to discover empty directories, but are never
+// files. Use the same ownership and file tests for browsing, searching and totals.
+const OWNED_RESOURCES: &str = r#"WITH owned AS (
+    SELECT a.id, a.path, a.name, CAST(a.size AS TEXT) AS size, a.type, a."noteId",
+           a."sortOrder", a."createdAt", a."updatedAt", a.depth, a."perfixPath",
+           a.name != '.folder' AND a.type != 'folder' AS is_file
+    FROM attachments a
+    WHERE (a."accountId"=$1 OR EXISTS (
+        SELECT 1 FROM notes n
+        WHERE n.id=a."noteId" AND n."accountId"=$1 AND n."workspaceId"=$2
+    )) AND a."workspaceId"=$2
+)"#;
+
+const RESOURCE_ORDER: &str =
+    r#"p.is_folder DESC, p."sortOrder", p."updatedAt" DESC, p.folder_name, p.id DESC"#;
+
 fn list(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
     async move {
         let user = ctx.user.as_ref().ok_or_else(|| anyhow!("Unauthorized"))?;
         let ws = workspace_id(&ctx).await?;
         let page = input.get("page").and_then(Value::as_i64).unwrap_or(1).max(1);
         let size = input.get("size").and_then(Value::as_i64).unwrap_or(30).clamp(1, 200);
-        let offset = (page - 1) * size;
+        let offset = (page - 1).saturating_mul(size);
+        let with_page_info = input["includePageInfo"].as_bool().unwrap_or(false);
+        let with_title = input["includeNoteTitle"].as_bool().unwrap_or(false);
         let search = input.get("searchText").and_then(Value::as_str).unwrap_or("");
         let folder = input
             .get("folder")
@@ -35,101 +53,81 @@ fn list(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
             .and_then(Value::as_str)
             .unwrap_or("");
 
-        let rows = if !search.is_empty() {
-            sqlx::query(
-                r#"SELECT id, path, name, CAST(size AS TEXT) AS size, type, "noteId", "sortOrder", "createdAt", "updatedAt",
-                          false AS is_folder, NULL AS folder_name
-                   FROM attachments
-                   WHERE (("noteId" IN (SELECT id FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2))
-                      OR ("accountId"=$1 AND "workspaceId"=$2))
-                     AND "workspaceId"=$2
-                     AND (name LIKE $3 OR path LIKE $3 OR COALESCE("perfixPath", '') LIKE $3)
-                   ORDER BY "sortOrder" ASC, ("updatedAt" IS NULL) ASC, "updatedAt" DESC
-                   LIMIT $4 OFFSET $5"#,
-            )
-            .bind(user.id)
-            .bind(ws)
-            .bind(format!("%{search}%"))
-            .bind(size)
-            .bind(offset)
-            .fetch_all(ctx.state.pool())
-            .await?
-        } else if !folder.is_empty() {
-            let folder_path = slash_to_comma(folder);
-            sqlx::query(
-                r#"WITH owned AS (
-                    SELECT * FROM attachments
-                    WHERE (("noteId" IN (SELECT id FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2))
-                       OR ("accountId"=$1 AND "workspaceId"=$2))
-                      AND "workspaceId"=$2
-                  ), child_paths AS (
-                    SELECT *, substr("perfixPath", length($3) + 2) AS child_path
-                    FROM owned
-                    WHERE "perfixPath" LIKE ($3 || ',%')
-                  ), folders AS (
-                    SELECT NULL AS id,
-                      CASE WHEN MIN(path) LIKE '/api/s3file/%' THEN '/api/s3file/' ELSE '/api/file/' END ||
-                        CASE WHEN instr(child_path, ',') = 0 THEN child_path ELSE substr(child_path, 1, instr(child_path, ',') - 1) END AS path,
-                      CASE WHEN instr(child_path, ',') = 0 THEN child_path ELSE substr(child_path, 1, instr(child_path, ',') - 1) END AS name,
-                      NULL AS size, NULL AS type, NULL AS "noteId", 0 AS "sortOrder",
-                      NULL AS "createdAt", NULL AS "updatedAt", true AS is_folder,
-                      CASE WHEN instr(child_path, ',') = 0 THEN child_path ELSE substr(child_path, 1, instr(child_path, ',') - 1) END AS folder_name
-                    FROM child_paths
-                    GROUP BY CASE WHEN instr(child_path, ',') = 0 THEN child_path ELSE substr(child_path, 1, instr(child_path, ',') - 1) END
-                  ), combined_items AS (
-                    SELECT * FROM folders
-                    UNION ALL
-                    SELECT id, path, name, CAST(size AS TEXT) AS size, type, "noteId", "sortOrder", "createdAt", "updatedAt", false AS is_folder, NULL AS folder_name
-                    FROM owned WHERE "perfixPath"=$3
-                  )
-                  SELECT * FROM combined_items
-                  ORDER BY is_folder DESC, "sortOrder" ASC, ("updatedAt" IS NULL) ASC, "updatedAt" DESC
-                  LIMIT $4 OFFSET $5"#,
-            )
-            .bind(user.id)
-            .bind(ws)
-            .bind(folder_path)
-            .bind(size)
-            .bind(offset)
-            .fetch_all(ctx.state.pool())
-            .await?
+        let (items, filter) = if !search.is_empty() {
+            (r#"items AS (
+                SELECT id, path, name, size, type, "noteId", "sortOrder", "createdAt", "updatedAt",
+                       false AS is_folder, NULL AS folder_name
+                FROM owned WHERE is_file
+                  AND (name LIKE $3 OR path LIKE $3 OR "perfixPath" LIKE $3)
+            )"#, format!("%{search}%"))
         } else {
-            sqlx::query(
-                r#"WITH owned AS (
-                    SELECT * FROM attachments
-                    WHERE (("noteId" IN (SELECT id FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2))
-                       OR ("accountId"=$1 AND "workspaceId"=$2))
-                      AND "workspaceId"=$2
-                  ), folders AS (
-                    SELECT NULL AS id,
-                      CASE WHEN MIN(path) LIKE '/api/s3file/%' THEN '/api/s3file/' ELSE '/api/file/' END ||
-                        CASE WHEN instr("perfixPath", ',') = 0 THEN "perfixPath" ELSE substr("perfixPath", 1, instr("perfixPath", ',') - 1) END AS path,
-                      CASE WHEN instr("perfixPath", ',') = 0 THEN "perfixPath" ELSE substr("perfixPath", 1, instr("perfixPath", ',') - 1) END AS name,
-                      NULL AS size, NULL AS type, NULL AS "noteId", 0 AS "sortOrder",
-                      NULL AS "createdAt", NULL AS "updatedAt", true AS is_folder,
-                      CASE WHEN instr("perfixPath", ',') = 0 THEN "perfixPath" ELSE substr("perfixPath", 1, instr("perfixPath", ',') - 1) END AS folder_name
-                    FROM owned
-                    WHERE COALESCE("perfixPath", '') != ''
-                    GROUP BY CASE WHEN instr("perfixPath", ',') = 0 THEN "perfixPath" ELSE substr("perfixPath", 1, instr("perfixPath", ',') - 1) END
-                  ), combined_items AS (
-                    SELECT * FROM folders
-                    UNION ALL
-                    SELECT id, path, name, CAST(size AS TEXT) AS size, type, "noteId", "sortOrder", "createdAt", "updatedAt", false AS is_folder, NULL AS folder_name
-                    FROM owned WHERE COALESCE(depth, 0)=0
-                  )
-                  SELECT * FROM combined_items
-                  ORDER BY is_folder DESC, "sortOrder" ASC, ("updatedAt" IS NULL) ASC, "updatedAt" DESC
-                  LIMIT $3 OFFSET $4"#,
-            )
-            .bind(user.id)
-            .bind(ws)
-            .bind(size)
-            .bind(offset)
-            .fetch_all(ctx.state.pool())
-            .await?
+            (r#"child_paths AS (
+                SELECT path, CASE WHEN $3='' THEN "perfixPath"
+                                  ELSE substr("perfixPath", length($3) + 2) END AS child_path
+                FROM owned
+                WHERE ($3='' AND "perfixPath" != '')
+                   OR ($3!='' AND substr("perfixPath", 1, length($3) + 1) = $3 || ',')
+            ), folders AS (
+                SELECT CASE WHEN MIN(path) LIKE '/api/s3file/%' THEN '/api/s3file/'
+                            ELSE '/api/file/' END AS base,
+                       substr(child_path, 1, instr(child_path || ',', ',') - 1) AS folder_name
+                FROM child_paths GROUP BY folder_name
+            ), items AS (
+                SELECT NULL AS id, base || folder_name AS path, folder_name AS name,
+                       NULL AS size, NULL AS type, NULL AS "noteId", 0 AS "sortOrder",
+                       NULL AS "createdAt", NULL AS "updatedAt", true AS is_folder, folder_name
+                FROM folders
+                UNION ALL
+                SELECT id, path, name, size, type, "noteId", "sortOrder", "createdAt", "updatedAt",
+                       false AS is_folder, NULL AS folder_name
+                FROM owned WHERE is_file AND (
+                    ($3='' AND COALESCE(depth, 0)=0) OR ($3!='' AND "perfixPath"=$3)
+                )
+            )"#, slash_to_comma(folder))
         };
 
-        Ok(Value::Array(rows.into_iter().map(resource_json).collect()))
+        // Join only the selected page. A visible file does not grant access to
+        // a note in a different account or workspace, even with a stale noteId.
+        let sql = format!(
+            r#"{OWNED_RESOURCES}, {items}, current_page AS (
+                SELECT * FROM items p ORDER BY {RESOURCE_ORDER} LIMIT $4 OFFSET $5
+            )
+            SELECT p.*, n.id AS linked_id,
+                   CASE WHEN $6 THEN substr(COALESCE(
+                       CASE WHEN json_type(n.metadata, '$.properties.原始标题')='text'
+                            THEN NULLIF(trim(json_extract(n.metadata, '$.properties.原始标题')), '') END,
+                       n.content
+                   ), 1, 512) END AS title_source
+            FROM current_page p
+            LEFT JOIN notes n ON n.id=p."noteId" AND n."accountId"=$1 AND n."workspaceId"=$2
+            ORDER BY {RESOURCE_ORDER}"#
+        );
+        let mut tx = ctx.state.pool().begin().await?;
+        let rows = sqlx::query(&sql)
+            .bind(user.id)
+            .bind(ws)
+            .bind(filter)
+            .bind(size)
+            .bind(offset)
+            .bind(with_title)
+            .fetch_all(&mut *tx)
+            .await?;
+        let total = if with_page_info {
+            let count_sql = format!("{OWNED_RESOURCES} SELECT COUNT(*) FROM owned WHERE is_file");
+            Some(sqlx::query_scalar::<_, i64>(&count_sql)
+                .bind(user.id)
+                .bind(ws)
+                .fetch_one(&mut *tx)
+                .await?)
+        } else {
+            None
+        };
+        tx.commit().await?;
+        let items = Value::Array(rows.into_iter().map(|row| resource_json(row, with_title)).collect());
+        match total {
+            Some(total) => Ok(json!({ "items": items, "total": total, "page": page, "size": size })),
+            None => Ok(items),
+        }
     }
     .boxed()
 }
@@ -507,21 +505,35 @@ async fn delete_ids(ctx: ProcedureContext, ids: Vec<i32>) -> anyhow::Result<Valu
     Ok(json!({ "success": true, "message": "Files deleted successfully" }))
 }
 
-fn resource_json(row: sqlx::sqlite::SqliteRow) -> Value {
+fn resource_json(row: sqlx::sqlite::SqliteRow, with_title: bool) -> Value {
     let is_folder = row.get::<bool, _>("is_folder");
-    json!({
+    let note_id = row.get::<Option<i32>, _>("linked_id");
+    let mut resource = json!({
         "id": row.get::<Option<i32>, _>("id"),
         "path": row.get::<String, _>("path"),
         "name": row.get::<String, _>("name"),
         "size": row.get::<Option<String>, _>("size"),
         "type": row.get::<Option<String>, _>("type"),
-        "noteId": row.get::<Option<i32>, _>("noteId"),
+        "noteId": note_id,
         "sortOrder": row.get::<i32, _>("sortOrder"),
         "createdAt": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt"),
         "updatedAt": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("updatedAt"),
         "isFolder": is_folder,
         "folderName": row.get::<Option<String>, _>("folder_name")
-    })
+    });
+    if with_title {
+        let title = note_id.and_then(|id| {
+            let source = row.get::<Option<String>, _>("title_source")?;
+            let line = source.lines().map(str::trim).find(|line| {
+                !line.trim_start_matches('#').trim().is_empty()
+                    && !line.starts_with("![")
+                    && !line.split_whitespace().all(|part| part.starts_with('#'))
+            })?;
+            Some(super::operation_logs::note_title(line, id))
+        });
+        resource["noteTitle"] = json!(title);
+    }
+    resource
 }
 
 fn slash_to_comma(path: &str) -> String {
@@ -729,6 +741,78 @@ mod tests {
         .await
         .unwrap();
         (id, physical_path)
+    }
+
+    #[tokio::test]
+    async fn resource_titles_and_totals_are_scoped_and_paginated() {
+        let fixture = HandlerTestFixture::new("resource-list").await;
+        let owner = fixture.account_id;
+        let ws = fixture.workspace_id;
+        let other = fixture.create_workspace("other").await;
+        sqlx::raw_sql(&format!(
+            r##"
+            INSERT INTO accounts (id, name, password, nickname, role, "updatedAt")
+                VALUES (99, 'other', 'hash', 'Other', 'user', blinkora_now());
+            INSERT INTO notes (id, content, metadata, "accountId", "workspaceId", "updatedAt") VALUES
+                (1, '## Meeting notes
+confidential second line', NULL, {owner}, {ws}, blinkora_now()),
+                (2, 'Body', '{{"properties":{{"原始标题":"原始名称"}}}}', {owner}, {ws}, blinkora_now()),
+                (3, 'Other workspace', NULL, {owner}, {other}, blinkora_now()),
+                (4, 'Other account', NULL, 99, {ws}, blinkora_now());
+            INSERT INTO attachments (id, name, "noteId", "accountId", "workspaceId", "perfixPath", depth, "updatedAt") VALUES
+                (1, 'first.txt', 1, NULL, {ws}, '', 0, '2025-01-01T00:00:00Z'),
+                (2, 'loose.txt', NULL, {owner}, {ws}, '', 0, '2025-01-01T00:00:00Z'),
+                (3, 'inside.txt', 2, {owner}, {ws}, 'box', 1, blinkora_now()),
+                (4, '.folder', NULL, {owner}, {ws}, 'box', 1, blinkora_now()),
+                (5, '.folder', NULL, {owner}, {ws}, 'box,empty', 2, blinkora_now()),
+                (6, 'foreign.txt', 3, {owner}, {other}, '', 0, blinkora_now()),
+                (7, 'other.txt', 4, 99, {ws}, '', 0, blinkora_now()),
+                (8, 'stale-ws.txt', 3, {owner}, {ws}, 'stale', 1, blinkora_now()),
+                (9, 'stale-user.txt', 4, {owner}, {ws}, 'stale', 1, blinkora_now());
+            "##
+        ))
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+        let legacy = list(cloned_context(&fixture), json!({})).await.unwrap();
+        assert_eq!(legacy.as_array().unwrap().len(), 4);
+        assert!(legacy[3].get("noteTitle").is_none());
+        let mut query =
+            json!({"includeNoteTitle": true, "includePageInfo": true, "size": 2, "page": 2});
+        let root = list(cloned_context(&fixture), query.clone()).await.unwrap();
+        assert_eq!(root["total"], 5);
+        assert_eq!(root["page"], 2);
+        assert_eq!(root["size"], 2);
+        assert_eq!(root["items"][0]["name"], "loose.txt");
+        assert!(root["items"][0]["noteId"].is_null());
+        assert_eq!(root["items"][1]["noteId"], 1);
+        assert_eq!(root["items"][1]["noteTitle"], "Meeting notes");
+        assert!(!root.to_string().contains("confidential"));
+
+        query["page"] = json!(1);
+        query["folder"] = json!("box");
+        let folder = list(cloned_context(&fixture), query.clone()).await.unwrap();
+        assert_eq!(folder["total"], 5);
+        assert_eq!(folder["items"][0]["folderName"], "empty");
+        assert_eq!(folder["items"][1]["noteTitle"], "原始名称");
+        query["folder"] = json!("box/empty");
+        let empty = list(cloned_context(&fixture), query.clone()).await.unwrap();
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(empty["total"], 5);
+
+        query["searchText"] = json!("stale");
+        let stale = list(cloned_context(&fixture), query.clone()).await.unwrap();
+        assert_eq!(stale["items"].as_array().unwrap().len(), 2);
+        for item in stale["items"].as_array().unwrap() {
+            assert!(item["noteId"].is_null() && item["noteTitle"].is_null());
+        }
+        query["searchText"] = json!("inside");
+        query["includePageInfo"] = json!(false);
+        let found = list(cloned_context(&fixture), query).await.unwrap();
+        assert_eq!(found.as_array().unwrap().len(), 1);
+        assert_eq!(found[0]["noteTitle"], "原始名称");
+        fixture.cleanup().await;
     }
 
     #[tokio::test]
