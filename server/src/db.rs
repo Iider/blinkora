@@ -116,6 +116,9 @@ pub async fn init_schema(pool: &SqlitePool) -> anyhow::Result<()> {
 
     ensure_schema_version(pool).await?;
     ensure_required_tables(pool).await?;
+    if table_count > 0 {
+        ensure_note_lookup_indexes(pool).await?;
+    }
     probe(pool).await?;
     write_database_sentinel(pool).await?;
     Ok(())
@@ -604,6 +607,23 @@ async fn migrate_v1_to_v2(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+// Existing databases do not replay the embedded schema. These additive indexes
+// remain compatible with v2. The UNIQUE index already covers outgoing links.
+async fn ensure_note_lookup_indexes(pool: &SqlitePool) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql(
+        r#"
+        CREATE INDEX IF NOT EXISTS "noteReference_toNoteId_idx" ON "noteReference" ("toNoteId");
+        CREATE INDEX IF NOT EXISTS "attachments_noteId_sortOrder_idx" ON attachments ("noteId", "sortOrder");
+        "#,
+    )
+    .execute(&mut *tx)
+    .await
+    .context("failed to create note reference and attachment indexes")?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn ensure_required_tables(pool: &SqlitePool) -> anyhow::Result<()> {
     for table in REQUIRED_TABLES {
         let exists: Option<String> =
@@ -754,6 +774,55 @@ mod tests {
             .expect("repeat schema initialization");
         probe(&reopened).await.expect("healthy reopened database");
         cleanup(data_dir, reopened).await;
+    }
+
+    #[tokio::test]
+    async fn note_lookup_indexes_are_available_on_new_and_existing_v2_databases() {
+        let (data_dir, pool) = initialized_pool("note-indexes").await;
+        async fn check_indexes(pool: &SqlitePool) {
+            for (index, expected) in [
+                ("noteReference_toNoteId_idx", vec!["toNoteId"]),
+                (
+                    "attachments_noteId_sortOrder_idx",
+                    vec!["noteId", "sortOrder"],
+                ),
+            ] {
+                let columns: Vec<String> =
+                    sqlx::query_scalar("SELECT name FROM pragma_index_info($1) ORDER BY seqno")
+                        .bind(index)
+                        .fetch_all(pool)
+                        .await
+                        .unwrap();
+                assert_eq!(columns, expected);
+            }
+        }
+        check_indexes(&pool).await;
+        sqlx::raw_sql(
+            r#"
+            DROP INDEX "noteReference_toNoteId_idx";
+            DROP INDEX "attachments_noteId_sortOrder_idx";
+            INSERT INTO notes (id, content, "updatedAt")
+            VALUES (1, 'one', blinkora_now()), (2, 'two', blinkora_now());
+            INSERT INTO "noteReference" ("fromNoteId", "toNoteId") VALUES (1, 2);
+            INSERT INTO attachments (name, path, "noteId", "updatedAt")
+            VALUES ('test.txt', '/api/file/test.txt', 1, blinkora_now());
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        init_schema(&pool).await.unwrap();
+        init_schema(&pool).await.unwrap();
+        check_indexes(&pool).await;
+        let linked: (i64, String) = sqlx::query_as(
+            r#"SELECT r."fromNoteId", a.name FROM "noteReference" r
+               JOIN attachments a ON a."noteId" = r."fromNoteId" WHERE r."toNoteId" = 2"#,
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(linked, (1, "test.txt".into()));
+        cleanup(data_dir, pool).await;
     }
 
     #[tokio::test]

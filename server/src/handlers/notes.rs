@@ -1,4 +1,4 @@
-use super::common::{note_json, workspace_id};
+use super::common::{note_json, notes_json_with_connection, workspace_id};
 use super::operation_logs::{
     content_change_detail, content_hash, insert_note_log_if_enabled_tx, note_title,
     OperationLogDraft,
@@ -206,18 +206,17 @@ fn list(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
             .push_bind(size)
             .push(" OFFSET ")
             .push_bind(offset);
+        let mut tx = ctx.state.pool().begin().await?;
         let total = if include_page_info {
             let mut count_query = QueryBuilder::<Sqlite>::new(r#"SELECT COUNT(*) FROM notes n WHERE "#);
             push_note_list_filters(&mut count_query, &filters);
-            count_query.build_query_scalar::<i64>().fetch_one(ctx.state.pool()).await?
+            count_query.build_query_scalar::<i64>().fetch_one(&mut *tx).await?
         } else {
             0
         };
-        let rows = query.build().fetch_all(ctx.state.pool()).await?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(note_json(&ctx, row).await?);
-        }
+        let rows = query.build().fetch_all(&mut *tx).await?;
+        let items = notes_json_with_connection(rows, &mut tx, user.id, ws).await?;
+        tx.commit().await?;
         if include_page_info {
             let mut total = total;
             if total < 0 {
@@ -265,16 +264,15 @@ fn list_by_ids(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
         let user = ctx.user.as_ref().ok_or_else(|| anyhow!("Unauthorized"))?;
         let ws = workspace_id(&ctx).await?;
         let ids = ids_from_input(&input);
+        let mut tx = ctx.state.pool().begin().await?;
         let rows = sqlx::query(&note_select_sql("id IN (SELECT value FROM json_each($3))"))
             .bind(user.id)
             .bind(ws)
             .bind(crate::db::json_array(&ids))
-            .fetch_all(ctx.state.pool())
+            .fetch_all(&mut *tx)
             .await?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(note_json(&ctx, row).await?);
-        }
+        let items = notes_json_with_connection(rows, &mut tx, user.id, ws).await?;
+        tx.commit().await?;
         Ok(Value::Array(items))
     }
     .boxed()
@@ -300,17 +298,16 @@ fn daily_review(ctx: ProcedureContext, _input: Value) -> ProcedureFuture {
     async move {
         let user = ctx.user.as_ref().ok_or_else(|| anyhow!("Unauthorized"))?;
         let ws = workspace_id(&ctx).await?;
+        let mut tx = ctx.state.pool().begin().await?;
         let rows = sqlx::query(&note_select_sql(
             r#""isReviewed"=false AND "isArchived"=false AND "isRecycle"=false LIMIT 20"#,
         ))
         .bind(user.id)
         .bind(ws)
-        .fetch_all(ctx.state.pool())
+        .fetch_all(&mut *tx)
         .await?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(note_json(&ctx, row).await?);
-        }
+        let items = notes_json_with_connection(rows, &mut tx, user.id, ws).await?;
+        tx.commit().await?;
         Ok(Value::Array(items))
     }
     .boxed()
@@ -320,18 +317,17 @@ fn random_list(ctx: ProcedureContext, _input: Value) -> ProcedureFuture {
     async move {
         let user = ctx.user.as_ref().ok_or_else(|| anyhow!("Unauthorized"))?;
         let ws = workspace_id(&ctx).await?;
+        let mut tx = ctx.state.pool().begin().await?;
         let rows = sqlx::query(
             r#"SELECT id, type, content, "isArchived", "isRecycle", "isTop", "isReviewed", metadata, "accountId", "workspaceId", "sortOrder", "createdAt", "updatedAt"
                FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2 AND "isArchived"=false AND "isRecycle"=false ORDER BY RANDOM() LIMIT 20"#,
         )
         .bind(user.id)
         .bind(ws)
-        .fetch_all(ctx.state.pool())
+        .fetch_all(&mut *tx)
         .await?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(note_json(&ctx, row).await?);
-        }
+        let items = notes_json_with_connection(rows, &mut tx, user.id, ws).await?;
+        tx.commit().await?;
         Ok(Value::Array(items))
     }
     .boxed()
@@ -1444,7 +1440,7 @@ async fn ensure_notes_in_workspace(
     .await
 }
 
-async fn ensure_notes_in_workspace_with_connection(
+pub(super) async fn ensure_notes_in_workspace_with_connection(
     connection: &mut SqliteConnection,
     ids: &[i32],
     account_id: i32,
@@ -1482,100 +1478,66 @@ async fn reference_list_for_note(
     include_recycled_note: bool,
 ) -> anyhow::Result<Value> {
     let mut connection = ctx.state.pool().acquire().await?;
-    reference_list_for_note_with_connection(
-        &mut connection,
-        id,
-        account_id,
-        workspace_id,
-        include_recycled_note,
-    )
-    .await
-}
-
-async fn reference_list_for_note_with_connection(
-    connection: &mut SqliteConnection,
-    id: i32,
-    account_id: i32,
-    workspace_id: i32,
-    include_recycled_note: bool,
-) -> anyhow::Result<Value> {
     ensure_notes_in_workspace_with_connection(
-        connection,
+        &mut connection,
         &[id],
         account_id,
         workspace_id,
         include_recycled_note,
     )
     .await?;
-    let rows = sqlx::query(
+    let ids = crate::db::json_array(&[id]);
+    let rows = reference_rows(&mut connection, &ids, account_id, workspace_id).await?;
+    Ok(Value::Array(rows.into_iter().map(reference_json).collect()))
+}
+
+/// Start with matching edges. SQLite can otherwise choose a quadratic join
+/// of both workspace note sets before testing the reference endpoints.
+pub(super) async fn reference_rows(
+    connection: &mut SqliteConnection,
+    ids: &str,
+    account_id: i32,
+    workspace_id: i32,
+) -> anyhow::Result<Vec<sqlx::sqlite::SqliteRow>> {
+    Ok(sqlx::query(
         r#"SELECT nr.id, nr."fromNoteId", nr."toNoteId", nr."createdAt",
                   fn.content AS "fromContent", fn."createdAt" AS "fromCreatedAt", fn."updatedAt" AS "fromUpdatedAt",
                   tn.content AS "toContent", tn."createdAt" AS "toCreatedAt", tn."updatedAt" AS "toUpdatedAt"
            FROM "noteReference" nr
-           JOIN notes fn ON fn.id=nr."fromNoteId"
-           JOIN notes tn ON tn.id=nr."toNoteId"
-           WHERE (nr."fromNoteId"=$1 OR nr."toNoteId"=$1)
+           CROSS JOIN notes fn ON fn.id=nr."fromNoteId"
+           CROSS JOIN notes tn ON tn.id=nr."toNoteId"
+           WHERE (nr."fromNoteId" IN (SELECT value FROM json_each($1))
+                  OR nr."toNoteId" IN (SELECT value FROM json_each($1)))
              AND fn."accountId"=$2 AND fn."workspaceId"=$3
              AND tn."accountId"=$2 AND tn."workspaceId"=$3
            ORDER BY nr."createdAt" DESC"#,
     )
-    .bind(id)
+    .bind(ids)
     .bind(account_id)
     .bind(workspace_id)
     .fetch_all(connection)
-    .await?;
-    Ok(Value::Array(
-        rows.into_iter()
-            .map(|row| {
-                json!({
-                    "id": row.get::<i32, _>("id"),
-                    "fromNoteId": row.get::<i32, _>("fromNoteId"),
-                    "toNoteId": row.get::<i32, _>("toNoteId"),
-                    "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("createdAt"),
-                    "fromNote": {
-                        "id": row.get::<i32, _>("fromNoteId"),
-                        "content": row.get::<String, _>("fromContent"),
-                        "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("fromCreatedAt"),
-                        "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("fromUpdatedAt")
-                    },
-                    "toNote": {
-                        "id": row.get::<i32, _>("toNoteId"),
-                        "content": row.get::<String, _>("toContent"),
-                        "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("toCreatedAt"),
-                        "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("toUpdatedAt")
-                    }
-                })
-            })
-            .collect(),
-    ))
+    .await?)
 }
 
-pub(crate) async fn note_references_json_with_connection(
-    connection: &mut SqliteConnection,
-    id: i32,
-    account_id: i32,
-    workspace_id: i32,
-    include_recycled_note: bool,
-) -> anyhow::Result<(Value, Value)> {
-    let all = reference_list_for_note_with_connection(
-        connection,
-        id,
-        account_id,
-        workspace_id,
-        include_recycled_note,
-    )
-    .await?;
-    let items = all.as_array().cloned().unwrap_or_default();
-    let references = items
-        .iter()
-        .filter(|item| item.get("fromNoteId").and_then(Value::as_i64) == Some(id as i64))
-        .cloned()
-        .collect::<Vec<_>>();
-    let referenced_by = items
-        .into_iter()
-        .filter(|item| item.get("toNoteId").and_then(Value::as_i64) == Some(id as i64))
-        .collect::<Vec<_>>();
-    Ok((Value::Array(references), Value::Array(referenced_by)))
+pub(super) fn reference_json(row: sqlx::sqlite::SqliteRow) -> Value {
+    json!({
+        "id": row.get::<i32, _>("id"),
+        "fromNoteId": row.get::<i32, _>("fromNoteId"),
+        "toNoteId": row.get::<i32, _>("toNoteId"),
+        "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("createdAt"),
+        "fromNote": {
+            "id": row.get::<i32, _>("fromNoteId"),
+            "content": row.get::<String, _>("fromContent"),
+            "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("fromCreatedAt"),
+            "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("fromUpdatedAt")
+        },
+        "toNote": {
+            "id": row.get::<i32, _>("toNoteId"),
+            "content": row.get::<String, _>("toContent"),
+            "createdAt": row.get::<chrono::DateTime<chrono::Utc>, _>("toCreatedAt"),
+            "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("toUpdatedAt")
+        }
+    })
 }
 
 fn reference_list(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
@@ -2052,6 +2014,115 @@ mod tests {
     };
     use crate::handlers::test_support::HandlerTestFixture;
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn batched_lists_preserve_order_links_scope_and_recycled_notes() {
+        let fixture = HandlerTestFixture::new("batched-lists").await;
+        let account = fixture.account_id;
+        let workspace = fixture.workspace_id;
+        let other = fixture.create_workspace("other").await;
+        sqlx::raw_sql(&format!(
+            r#"
+            INSERT INTO notes (id, content, "isRecycle", "sortOrder", "accountId", "workspaceId", "updatedAt") VALUES
+                (1, 'one',   0, 2, {account}, {workspace}, blinkora_now()),
+                (2, 'two',   0, 1, {account}, {workspace}, blinkora_now()),
+                (3, 'three', 1, 3, {account}, {workspace}, blinkora_now()),
+                (4, 'other', 0, 0, {account}, {other},     blinkora_now()),
+                (5, 'empty', 0, 4, {account}, {workspace}, blinkora_now());
+            INSERT INTO "noteReference" ("fromNoteId", "toNoteId", "createdAt") VALUES
+                (1, 2, '2020-01-01T00:00:00Z'), (1, 3, '2020-01-02T00:00:00Z'),
+                (2, 1, '2020-01-03T00:00:00Z'), (4, 1, '2020-01-04T00:00:00Z'),
+                (1, 4, '2020-01-05T00:00:00Z');
+            INSERT INTO tag (id, name, "sortOrder", "accountId", "workspaceId", "updatedAt") VALUES
+                (1, 'second', 2, {account}, {workspace}, blinkora_now()),
+                (2, 'first',  1, {account}, {workspace}, blinkora_now()),
+                (3, 'other',  0, {account}, {other},     blinkora_now());
+            INSERT INTO "tagsToNote" ("noteId", "tagId") VALUES (1,1), (1,2), (2,2), (1,3);
+            INSERT INTO attachments (id, "noteId", "sortOrder", "accountId", "workspaceId", "updatedAt") VALUES
+                (1, 1, 2, {account}, {workspace}, blinkora_now()),
+                (2, 1, 2, {account}, {workspace}, blinkora_now()),
+                (3, 1, 1, NULL, NULL, blinkora_now()),
+                (4, 1, 0, {account}, {other}, blinkora_now());
+            "#
+        ))
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+
+        let page = super::list(
+            fixture.ctx.clone(),
+            json!({"size": 2, "includePageInfo": true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["total"], 3);
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let (two, one) = (&items[0], &items[1]);
+        assert_eq!(two["id"], 2);
+        assert_eq!(one["id"], 1);
+        let ids = |values: &Value| -> Vec<i64> {
+            values
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_i64().unwrap())
+                .collect()
+        };
+        assert_eq!(ids(&one["tags"]), vec![2, 1]);
+        assert_eq!(ids(&two["tags"]), vec![2]);
+        assert_eq!(ids(&one["attachments"]), vec![3, 1, 2]);
+        assert_eq!(one["attachments"][0]["accountId"], Value::Null);
+        assert_eq!(one["attachments"][0]["size"], "0");
+        assert_eq!(one["account"]["nickname"], "Owner");
+        assert_eq!(one["account"], two["account"]);
+        assert_eq!(ids(&one["references"]), vec![2, 1]);
+        assert_eq!(ids(&one["referencedBy"]), vec![3]);
+        assert_eq!(one["references"][0]["toNote"]["content"], "three");
+        assert_eq!(one["references"][1], two["referencedBy"][0]);
+        assert_eq!(two["references"][0], one["referencedBy"][0]);
+
+        let trash = super::list(fixture.ctx.clone(), json!({"isRecycle": true}))
+            .await
+            .unwrap();
+        assert_eq!(ids(&trash), vec![3]);
+        assert_eq!(trash[0]["referencedBy"][0], one["references"][0]);
+        let all = super::list_by_ids(fixture.ctx.clone(), json!({"ids":[1,2,3,4,5]}))
+            .await
+            .unwrap();
+        let mut all_ids = ids(&all);
+        all_ids.sort_unstable();
+        assert_eq!(all_ids, vec![1, 2, 3, 5]);
+        for item in all.as_array().unwrap() {
+            let detail = super::detail(fixture.ctx.clone(), json!({"id":item["id"]}))
+                .await
+                .unwrap();
+            assert_eq!(item, &detail);
+        }
+        let last = super::list(fixture.ctx.clone(), json!({"size":2,"page":2}))
+            .await
+            .unwrap();
+        assert_eq!(ids(&last), vec![5]);
+        for key in ["tags", "attachments", "references", "referencedBy"] {
+            assert_eq!(last[0][key], json!([]));
+        }
+        assert_eq!(last[0]["metadata"], Value::Null);
+        assert_eq!(
+            super::list(fixture.ctx.clone(), json!({"page":9}))
+                .await
+                .unwrap(),
+            json!([])
+        );
+
+        for method in [super::daily_review, super::random_list] {
+            let notes = method(fixture.ctx.clone(), json!({})).await.unwrap();
+            let mut note_ids = ids(&notes);
+            note_ids.sort_unstable();
+            assert_eq!(note_ids, vec![1, 2, 5]);
+            assert!(notes.as_array().unwrap().contains(one));
+        }
+        fixture.cleanup().await;
+    }
 
     #[test]
     fn extract_hashtags_trims_sentence_punctuation() {

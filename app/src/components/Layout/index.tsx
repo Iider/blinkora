@@ -124,7 +124,6 @@ export const CommonLayout = observer(({ children, header }: { children?: React.R
                     <Icon
                       className="cursor-pointer hover:rotate-180 !transition-all hidden md:block"
                       onClick={() => {
-                        blinkoraStore.refreshData();
                         blinkoraStore.updateTicker++;
                       }}
                       icon="fluent:arrow-sync-12-filled"

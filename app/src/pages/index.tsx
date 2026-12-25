@@ -29,7 +29,7 @@ const Home = observer(() => {
   const { t } = useTranslation();
   const isPc = useMediaQuery('(min-width: 768px)')
   const blinkora = RootStore.Get(BlinkoraStore)
-  blinkora.use()
+  // CommonLayout owns the shared initial-load and refresh subscriptions.
   blinkora.useQuery();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();

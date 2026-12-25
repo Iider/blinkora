@@ -235,6 +235,7 @@ CREATE INDEX IF NOT EXISTS "agentAccessTokens_accountId_workspaceId_idx" ON "age
 CREATE INDEX IF NOT EXISTS "agentAccessTokens_workspaceId_idx" ON "agentAccessTokens" ("workspaceId");
 CREATE INDEX IF NOT EXISTS "agentAccessTokens_revokedAt_idx" ON "agentAccessTokens" ("revokedAt");
 CREATE INDEX IF NOT EXISTS "attachments_accountId_workspaceId_idx" ON attachments ("accountId", "workspaceId");
+CREATE INDEX IF NOT EXISTS "attachments_noteId_sortOrder_idx" ON attachments ("noteId", "sortOrder");
 CREATE INDEX IF NOT EXISTS "attachments_workspaceId_idx" ON attachments ("workspaceId");
 CREATE INDEX IF NOT EXISTS "comments_accountId_idx" ON comments ("accountId");
 CREATE INDEX IF NOT EXISTS comments_kind_idx ON comments (kind);
@@ -247,6 +248,7 @@ CREATE INDEX IF NOT EXISTS "config_workspaceId_idx" ON config ("workspaceId");
 CREATE INDEX IF NOT EXISTS "noteHistory_accountId_idx" ON "noteHistory" ("accountId");
 CREATE INDEX IF NOT EXISTS "noteHistory_noteId_idx" ON "noteHistory" ("noteId");
 CREATE INDEX IF NOT EXISTS "noteHistory_workspaceId_idx" ON "noteHistory" ("workspaceId");
+CREATE INDEX IF NOT EXISTS "noteReference_toNoteId_idx" ON "noteReference" ("toNoteId");
 CREATE INDEX IF NOT EXISTS "operationLog_workspaceId_actorType_idx" ON "operationLog" ("workspaceId", "actorType");
 CREATE INDEX IF NOT EXISTS "operationLog_workspaceId_createdAt_idx" ON "operationLog" ("workspaceId", "createdAt");
 CREATE INDEX IF NOT EXISTS "operationLog_workspaceId_id_idx" ON "operationLog" ("workspaceId", id);
