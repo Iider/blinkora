@@ -1998,9 +1998,11 @@ fn is_hashtag_trailing_punctuation(ch: char) -> bool {
     )
 }
 
-fn extract_attachment_paths(content: &str) -> HashSet<String> {
-    let re = Regex::new(r#"/api/(?:s3)?file/[^\s"'<>]+"#).unwrap();
-    re.find_iter(content)
+pub(super) fn extract_attachment_paths(content: &str) -> HashSet<String> {
+    static ATTACHMENT_PATH: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"/api/(?:s3)?file/[^\s"'<>]+"#).unwrap()
+    });
+    ATTACHMENT_PATH.find_iter(content)
         .map(|matched| normalize_attachment_path(matched.as_str()))
         .filter(|path| !path.is_empty())
         .collect()

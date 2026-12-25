@@ -712,6 +712,29 @@ async fn import_backup(
     })))
 }
 
+fn workspace_export_range(scope: &str, input: &Value) -> anyhow::Result<Option<(i64, i64)>> {
+    if scope != "workspace" {
+        return Ok(None);
+    }
+    let parse = |key: &str| -> anyhow::Result<Option<i64>> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+            Some(Value::String(s)) => Ok(Some(
+                chrono::DateTime::parse_from_rfc3339(s.trim())
+                    .with_context(|| format!("invalid {key}"))?
+                    .timestamp_micros(),
+            )),
+            _ => bail!("invalid {key}"),
+        }
+    };
+    match (parse("startDate")?, parse("endDate")?) {
+        (None, None) => Ok(None),
+        (Some(start), Some(end)) if start <= end => Ok(Some((start, end))),
+        _ => bail!("invalid workspace export date range"),
+    }
+}
+
 fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
     async move {
         let user = ctx.user.as_ref().ok_or_else(|| anyhow!("Unauthorized"))?;
@@ -724,6 +747,7 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
         if scope != "workspace" && scope != "full" {
             bail!("unsupported export scope");
         }
+        let range = workspace_export_range(scope, &input)?;
         let _write_guard = ctx.state.write_guard().await;
         let mut tx = ctx.state.pool().begin().await?;
         let workspaces = if scope == "full" {
@@ -746,13 +770,20 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
             let workspace_id: i32 = workspace.get("id");
             let notes = sqlx::query(
                 r#"SELECT id, type, content, "isArchived", "isRecycle", "isTop", "isReviewed", metadata, "sortOrder", "createdAt", "updatedAt"
-                   FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2 ORDER BY "createdAt" ASC, id ASC"#,
+                   FROM notes WHERE "accountId"=$1 AND "workspaceId"=$2
+                     AND ($3 IS NULL OR blinkora_timestamp_micros("createdAt") BETWEEN $3 AND $4)
+                   ORDER BY "createdAt" ASC, id ASC"#,
             )
             .bind(user.id)
             .bind(workspace_id)
+            .bind(range.map(|(start, _)| start))
+            .bind(range.map(|(_, end)| end))
             .fetch_all(&mut *tx)
             .await?;
-            let attachments = sqlx::query(
+            let note_ids: Vec<i32> = notes.iter().map(|row| row.get::<i32, _>("id")).collect();
+            // NULL means a complete workspace. An empty JSON array means no notes matched.
+            let scoped_ids = range.map(|_| crate::db::json_array(&note_ids));
+            let mut attachments = sqlx::query(
                 r#"SELECT id, name, path, CAST(size AS TEXT) AS size, type, "noteId", "sortOrder", "perfixPath", depth, metadata, "createdAt", "updatedAt"
                    FROM attachments WHERE "accountId"=$1 AND "workspaceId"=$2 ORDER BY id ASC"#,
             )
@@ -760,7 +791,29 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
             .bind(workspace_id)
             .fetch_all(&mut *tx)
             .await?;
-            let tags = sqlx::query(
+            // A file can be referenced by several notes but only has one stored owner.
+            // When that owner was excluded, link the file to a selected note on restore.
+            let mut shared_owners = HashMap::new();
+            if range.is_some() {
+                let selected: HashSet<i32> = note_ids.iter().copied().collect();
+                let mut referenced = HashMap::new();
+                for note in &notes {
+                    for path in super::notes::extract_attachment_paths(note.get("content")) {
+                        referenced.entry(path).or_insert(note.get::<i32, _>("id"));
+                    }
+                }
+                attachments.retain(|row| {
+                    if row.get::<Option<i32>, _>("noteId").is_some_and(|id| selected.contains(&id)) {
+                        return true;
+                    }
+                    let Some(&owner) = referenced.get(row.get::<&str, _>("path")) else {
+                        return false;
+                    };
+                    shared_owners.insert(row.get::<i32, _>("id"), owner);
+                    true
+                });
+            }
+            let mut tags = sqlx::query(
                 r#"SELECT id, name, icon, parent, "sortOrder", "createdAt", "updatedAt"
                    FROM tag WHERE "accountId"=$1 AND "workspaceId"=$2 ORDER BY parent ASC, "sortOrder" ASC, id ASC"#,
             )
@@ -769,13 +822,13 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
             .fetch_all(&mut *tx)
             .await?;
             let configs = sqlx::query(
-                r#"SELECT id, key, config FROM config WHERE "userId"=$1 AND "workspaceId"=$2 ORDER BY id ASC"#,
+                r#"SELECT id, key, config FROM config WHERE "userId"=$1 AND "workspaceId"=$2 AND $3 ORDER BY id ASC"#,
             )
             .bind(user.id)
             .bind(workspace_id)
+            .bind(range.is_none())
             .fetch_all(&mut *tx)
             .await?;
-            let note_ids: Vec<i32> = notes.iter().map(|row| row.get::<i32, _>("id")).collect();
             let tag_links = if note_ids.is_empty() {
                 Vec::new()
             } else {
@@ -827,10 +880,12 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
                     r#"SELECT id, "actorType", "actorAccountId", "actorAgentTokenId", "actorLabel",
                               action, "noteId", "noteType", "noteTitle", "changedFields", summary, details, "createdAt"
                        FROM "operationLog" WHERE "accountId"=$1 AND "workspaceId"=$2
+                         AND ($3 IS NULL OR "noteId" IN (SELECT value FROM json_each($3)))
                        ORDER BY id ASC"#,
                 )
                 .bind(user.id)
                 .bind(workspace_id)
+                .bind(scoped_ids.as_deref())
                 .fetch_all(&mut *tx)
                 .await?
             } else {
@@ -842,6 +897,18 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
                     .entry(row.get::<i32, _>("noteId"))
                     .or_default()
                     .push(row.get::<i32, _>("tagId"));
+            }
+            if range.is_some() {
+                let parents: HashMap<i32, i32> = tags.iter()
+                    .map(|row| (row.get("id"), row.get("parent")))
+                    .collect();
+                let mut used = HashSet::new();
+                for mut id in tag_ids_by_note.values().flatten().copied() {
+                    while id > 0 && used.insert(id) {
+                        id = parents.get(&id).copied().unwrap_or_default();
+                    }
+                }
+                tags.retain(|row| used.contains(&row.get::<i32, _>("id")));
             }
             note_count += notes.len();
             attachment_count += attachments.len();
@@ -889,7 +956,8 @@ fn export_markdown(ctx: ProcedureContext, input: Value) -> ProcedureFuture {
                     "path": row.get::<String, _>("path"),
                     "size": row.get::<String, _>("size"),
                     "type": row.get::<String, _>("type"),
-                    "noteId": row.get::<Option<i32>, _>("noteId"),
+                    "noteId": shared_owners.get(&row.get::<i32, _>("id")).copied()
+                        .or_else(|| row.get::<Option<i32>, _>("noteId")),
                     "sortOrder": row.get::<i32, _>("sortOrder"),
                     "perfixPath": row.get::<Option<String>, _>("perfixPath"),
                     "depth": row.get::<Option<i32>, _>("depth"),
@@ -1323,6 +1391,112 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
     use tower::ServiceExt;
+
+    #[test]
+    fn workspace_export_rejects_invalid_or_partial_dates_instead_of_exporting_everything() {
+        use super::workspace_export_range;
+        for bounds in [
+            json!({"startDate": "2025-01-01T00:00:00Z"}),
+            json!({"startDate": "2025-01-01", "endDate": "2025-01-02"}),
+            json!({"startDate": "2025-01-02T00:00:00Z", "endDate": "2025-01-01T00:00:00Z"}),
+        ] {
+            assert!(workspace_export_range("workspace", &bounds).is_err());
+            assert_eq!(workspace_export_range("full", &bounds).unwrap(), None);
+        }
+        let empty = json!({"startDate": "", "endDate": null});
+        assert_eq!(workspace_export_range("workspace", &empty).unwrap(), None);
+    }
+
+    async fn export_fixture(fixture: &HandlerTestFixture, input: serde_json::Value) -> Vec<u8> {
+        let result = super::export_markdown(fixture.ctx.clone(), input).await.unwrap();
+        let path = result["downloadUrl"].as_str().unwrap().strip_prefix("/api/file/").unwrap();
+        std::fs::read(fixture.data_dir.join("files").join(path)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn workspace_date_export_keeps_only_selected_notes_and_their_restorable_data() {
+        let fixture = HandlerTestFixture::new("backup-date-range").await;
+        sqlx::raw_sql(&format!(
+            r#"INSERT INTO notes (id, content, "accountId", "workspaceId", "createdAt", "updatedAt") VALUES
+                 (1, 'before', {a}, {w}, '2025-01-01T15:59:59.999999Z', blinkora_now()),
+                 (2, '[shared](/api/file/shared.txt)', {a}, {w}, '2025-01-01T16:00:00Z', blinkora_now()),
+                 (3, 'last', {a}, {w}, '2025-01-02T23:59:59.999999+08:00', blinkora_now()),
+                 (4, 'after', {a}, {w}, '2025-01-02T16:00:00Z', blinkora_now());
+               INSERT INTO attachments (name, path, "noteId", "accountId", "workspaceId", "updatedAt") VALUES
+                 ('shared.txt', '/api/file/shared.txt', 1, {a}, {w}, blinkora_now()),
+                 ('direct.txt', '/api/file/direct.txt', 3, {a}, {w}, blinkora_now()),
+                 ('other.txt', '/api/file/other.txt', 4, {a}, {w}, blinkora_now()),
+                 ('unlinked.txt', '/api/file/unlinked.txt', NULL, {a}, {w}, blinkora_now());
+               INSERT INTO tag (id, name, parent, "accountId", "workspaceId", "updatedAt") VALUES
+                 (1, 'parent', 0, {a}, {w}, blinkora_now()), (2, 'child', 1, {a}, {w}, blinkora_now()),
+                 (3, 'other', 0, {a}, {w}, blinkora_now());
+               INSERT INTO "tagsToNote" ("noteId", "tagId") VALUES (2,2), (4,3);
+               INSERT INTO config (key, "userId", "workspaceId") VALUES ('private', {a}, {w});
+               INSERT INTO "noteReference" ("fromNoteId", "toNoteId") VALUES (2,3), (2,1), (4,3);
+               INSERT INTO comments (content, "noteId", "workspaceId", "updatedAt")
+                 SELECT content, id, {w}, blinkora_now() FROM notes;
+               INSERT INTO "noteHistory" (content, "noteId", "accountId", "workspaceId", version)
+                 SELECT content, id, {a}, {w}, 1 FROM notes;
+               INSERT INTO "operationLog" ("noteId", "accountId", "workspaceId")
+                 SELECT id, {a}, {w} FROM notes;"#,
+            a = fixture.account_id, w = fixture.workspace_id,
+        )).execute(&fixture.pool).await.unwrap();
+        let files = fixture.data_dir.join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        for name in ["shared.txt", "direct.txt", "other.txt", "unlinked.txt"] {
+            std::fs::write(files.join(name), name.as_bytes()).unwrap();
+        }
+        let mut input = json!({
+            "scope": "workspace", "format": "json", "startDate": "2025-01-02T00:00:00+08:00",
+            "endDate": "2025-01-02T15:59:59.999999Z"
+        });
+        let bytes = export_fixture(&fixture, input.clone()).await;
+        let manifest = super::read_manifest_from_zip(&bytes).unwrap();
+        let ws = &manifest["workspaces"][0];
+        assert_eq!(manifest["attachmentFileCount"], 2);
+        assert_eq!(manifest["noteCount"], 2);
+        assert_eq!(ws["attachments"][0]["noteId"], 2);
+        assert_eq!(ws["attachments"][1]["noteId"], 3);
+        assert_eq!(ws["configs"], json!([]));
+        assert_eq!(ws["noteReferences"].as_array().unwrap().len(), 1);
+        assert_eq!(ws["tags"].as_array().unwrap().len(), 2);
+        for name in ["comments", "noteHistory", "operationLogs"] {
+            let mut ids: Vec<_> = ws[name].as_array().unwrap().iter()
+                .map(|v| v["noteId"].as_i64().unwrap()).collect();
+            ids.sort();
+            assert_eq!(ids, [2, 3]);
+        }
+        input["format"] = json!("markdown");
+        let md = export_fixture(&fixture, input.clone()).await;
+        let path = format!("markdown/workspace-{}/note-", fixture.workspace_id);
+        assert!(super::read_zip_file(&md, &format!("{path}2.md")).is_ok());
+        assert!(super::read_zip_file(&md, &format!("{path}1.md")).is_err());
+        input["format"] = json!("json");
+        input["startDate"] = json!("2028-01-01T00:00:00Z");
+        input["endDate"] = json!("2028-02-01T00:00:00Z");
+        let empty = export_fixture(&fixture, input.clone()).await;
+        let empty = super::read_manifest_from_zip(&empty).unwrap();
+        for key in ["notes", "attachments", "operationLogs", "comments", "tags", "configs"] {
+            assert_eq!(empty["workspaces"][0][key], json!([]));
+        }
+        input["scope"] = json!("full");
+        for complete in [input, json!({"scope": "workspace", "format": "json"})] {
+            let archive = export_fixture(&fixture, complete).await;
+            let all = super::read_manifest_from_zip(&archive).unwrap();
+            assert_eq!(all["noteCount"], 4);
+            assert_eq!(all["attachmentFileCount"], 4);
+            assert_eq!(all["workspaces"][0]["operationLogs"].as_array().unwrap().len(), 4);
+            assert_eq!(all["workspaces"][0]["configs"].as_array().unwrap().len(), 1);
+        }
+        assert_eq!(post_archive(&fixture, &bytes).await.status(), StatusCode::OK);
+        let restored: (String, String) = sqlx::query_as(
+            r#"SELECT n.content, a.path FROM notes n JOIN attachments a ON a."noteId"=n.id
+               WHERE n."workspaceId"<>$1 AND a.name='shared.txt'"#,
+        ).bind(fixture.workspace_id).fetch_one(&fixture.pool).await.unwrap();
+        assert_ne!(restored.1, "/api/file/shared.txt");
+        assert_eq!(restored.0, format!("[shared]({})", restored.1));
+        fixture.cleanup().await;
+    }
 
     fn backup_archive(file_ref: Option<&str>, bytes: &[u8]) -> (Vec<u8>, serde_json::Value) {
         let mut attachment = json!({

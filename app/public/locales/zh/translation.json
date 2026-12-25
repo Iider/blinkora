@@ -374,6 +374,8 @@
   "date-filter-last-30": "近30天",
   "date-filter-month": "本月",
   "date-filter-clear": "清空日期",
+  "date-filter-export-hint": "仅导出所选日期内创建的笔记及其关联内容。",
+  "date-filter-export": "按日期导出",
   "all": "全部",
   "exporting": "正在导出...",
   "filter-settings": "筛选设置",

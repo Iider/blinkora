@@ -1,14 +1,13 @@
 import { observer } from "mobx-react-lite";
-import { Button, Card, Select, SelectItem, Popover, PopoverTrigger, PopoverContent } from "@heroui/react";
+import { Button, Card, Select, SelectItem } from "@heroui/react";
 import { RootStore } from "@/store";
 import { PromiseCall } from "@/store/standard/PromiseState";
-import dayjs from "@/lib/dayjs";
 import { api } from "@/lib/trpc";
 import { Item } from "./Item";
 import { useTranslation } from "react-i18next";
 import { useRef, useState } from "react";
-import { RangeCalendar } from "@heroui/react";
-import { today, getLocalTimeZone } from "@internationalized/date";
+import { DateRangeFilter } from "@/components/Common/DateFilter";
+import { rangeBounds, type FilterRange } from "@/lib/dateFilter";
 import { ToastPlugin } from "@/store/module/Toast/Toast";
 import { Icon } from '@/components/Common/Iconify/icons';
 import { CollapsibleCard } from "@/components/Common/CollapsibleCard";
@@ -17,6 +16,8 @@ import { downloadFromLink } from "@/lib/browserRuntime";
 import { UserStore } from "@/store/user";
 import { WorkspaceStore } from "@/store/workspace";
 import { localizeErrorMessage } from "@/lib/errorMessage";
+
+const exportRow = "@md:grid @md:grid-cols-[1fr_18rem] @md:items-center @md:gap-4 @md:[&>div]:mt-0";
 
 export const ExportSetting = observer(() => {
   const { t } = useTranslation();
@@ -28,14 +29,8 @@ export const ExportSetting = observer(() => {
   const [importMode, setImportMode] = useState<'workspace' | 'full'>("workspace");
   const [isImporting, setIsImporting] = useState(false);
 
-  const [dateRange, setDateRange] = useState<{
-    start: any;
-    end: any;
-  }>({
-    start: null,
-    end: null
-  });
-  const [focusedValue, setFocusedValue] = useState(today(getLocalTimeZone()));
+  const [dateRange, setDateRange] = useState<FilterRange | null>(null);
+  const filteredExport = exportScope === "workspace" && dateRange;
 
   const formatOptions = [
     { label: t('markdown-backup-archive'), value: "markdown" },
@@ -54,16 +49,12 @@ export const ExportSetting = observer(() => {
 
   const handleExport = async () => {
     RootStore.Get(ToastPlugin).loading(t('exporting'), { id: 'exporting' })
-    const exportParams: any = {
+    const exportParams = {
       baseURL: window.location.origin,
       format: exportFormat,
-      scope: exportScope
+      scope: exportScope,
+      ...(filteredExport ? rangeBounds(filteredExport) : {}),
     };
-
-    if (dateRange.start && dateRange.end) {
-      exportParams.startDate = new Date(dateRange.start.toString());
-      exportParams.endDate = new Date(dateRange.end.toString());
-    }
     try {
       const res = await PromiseCall(api.task.exportMarkdown.mutate(exportParams));
       RootStore.Get(ToastPlugin).dismiss('exporting')
@@ -117,16 +108,19 @@ export const ExportSetting = observer(() => {
       icon="tabler:file-export"
       title={t('backup-and-restore')}
     >
-      <Card shadow="none" className="flex flex-col p-4 bg-background">
-        <Item
+      <Card shadow="none" className="@container flex flex-col p-4 bg-background">
+        <Item type="col" className={exportRow}
           leftContent={<>{t('export-level')}</>}
           rightContent={
             <Select
               data-backup-export-scope-trigger="true"
               aria-label={t('export-level')}
               selectedKeys={[exportScope]}
-              onChange={e => setExportScope(e.target.value as 'workspace' | 'full')}
-              className="w-[220px]"
+              onChange={e => {
+                setExportScope(e.target.value as 'workspace' | 'full');
+                setDateRange(null);
+              }}
+              className="w-full"
             >
               {exportScopeOptions.map((item) => (
                 <SelectItem key={item.value}>{item.label}</SelectItem>
@@ -135,7 +129,7 @@ export const ExportSetting = observer(() => {
           }
         />
 
-        <Item
+        <Item type="col" className={exportRow}
           leftContent={<>{t('backup-archive-format')}</>}
           rightContent={
             <Select
@@ -143,7 +137,7 @@ export const ExportSetting = observer(() => {
               aria-label={t('backup-archive-format')}
               selectedKeys={[exportFormat]}
               onChange={e => setExportFormat(e.target.value as 'markdown' | 'json')}
-              className="w-[200px]"
+              className="w-full"
             >
               {formatOptions.map((item) => (
                 <SelectItem key={item.value}>{item.label}</SelectItem>
@@ -152,35 +146,17 @@ export const ExportSetting = observer(() => {
           }
         />
 
-        <Item
-          leftContent={<>{t('time-range')}</>}
-          rightContent={
-            <Popover placement="bottom" classNames={{
-              content: [
-                "p-0 bg-transparent border-none shadow-none",
-              ],
-            }}>
-              <PopoverTrigger>
-                <Button variant="flat" >
-                  {dateRange.start && dateRange.end ? (
-                    `${dayjs(new Date(dateRange.start.toString())).format('YYYY-MM-DD')} ~ ${dayjs(new Date(dateRange.end.toString())).format('YYYY-MM-DD')}`
-                  ) : t('all')}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent>
-                <div className="flex flex-col gap-2">
-                  <RangeCalendar
-                    className="bg-background"
-                    value={dateRange.start && dateRange.end ? dateRange : undefined}
-                    onChange={setDateRange}
-                    focusedValue={focusedValue}
-                    onFocusChange={setFocusedValue}
-                  />
-                </div>
-              </PopoverContent>
-            </Popover>
-          }
-        />
+        {exportScope === "workspace" && (
+          <div className="py-2">
+            <DateRangeFilter
+              layout="settings"
+              value={dateRange}
+              onChange={setDateRange}
+              heading={<span className="font-semibold">{t('time-range')}</span>}
+            />
+            {dateRange && <p className="mt-2 text-sm text-default-600 @md:text-end">{t("date-filter-export-hint")}</p>}
+          </div>
+        )}
 
 
         <div className="flex justify-end">
@@ -190,13 +166,13 @@ export const ExportSetting = observer(() => {
             onPress={handleExport}
             startContent={<Icon icon="system-uicons:arrow-top-right" width="24" height="24" />}
           >
-            {t('export')}
+            {filteredExport ? t("date-filter-export") : t('export')}
           </Button>
         </div>
 
         <div className="my-4 h-px bg-default-200" />
 
-        <Item
+        <Item type="col" className={exportRow}
           leftContent={<>{t('import-mode')}</>}
           rightContent={
             <Select
@@ -204,7 +180,7 @@ export const ExportSetting = observer(() => {
               aria-label={t('import-mode')}
               selectedKeys={[importMode]}
               onChange={e => setImportMode(e.target.value as 'workspace' | 'full')}
-              className="w-[220px]"
+              className="w-full"
             >
               {importModeOptions.map((item) => (
                 <SelectItem key={item.value}>{item.label}</SelectItem>

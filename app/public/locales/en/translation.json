@@ -373,6 +373,8 @@
   "date-filter-last-30": "Last 30d",
   "date-filter-month": "Month",
   "date-filter-clear": "Clear dates",
+  "date-filter-export-hint": "Only notes created in the selected date range and their related content will be exported.",
+  "date-filter-export": "Export date range",
   "all": "All",
   "exporting": "Exporting...",
   "tag-status": "Tag Status",
