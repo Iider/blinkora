@@ -1,0 +1,214 @@
+.sidebar-tag-heading,
+.sidebar-tag-tree {
+  --tag-selected: #fff2c9;
+  --tag-ink: #442f06;
+  --tag-marker: #edaf02;
+  --tag-muted: #686d76;
+  --tag-divider: #e3e5e8;
+  --tag-hover: #f4f5f6;
+}
+
+.dark .sidebar-tag-heading,
+.dark .sidebar-tag-tree {
+  --tag-selected: #453b20;
+  --tag-ink: #ffe6a1;
+  --tag-marker: #efba32;
+  --tag-muted: #b1b3bd;
+  --tag-divider: #414348;
+  --tag-hover: #303236;
+}
+
+.sidebar-tag-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* The navigation column already adds 4px between adjacent rows. */
+  margin: 8px 8px 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tag-divider);
+}
+
+.sidebar-tag-heading h2 {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.sidebar-tag-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 26px;
+  flex: none;
+}
+
+.sidebar-tag-heading button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 6px 7px;
+  color: var(--tag-muted);
+  font-size: 12px;
+  font-weight: 400;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.sidebar-tag-heading button:hover,
+.sidebar-tag-row:hover {
+  background: var(--tag-hover);
+  color: inherit;
+}
+
+.sidebar-tag-tree {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+/* The tree emits a nested group for each level. Preserve room for a label in
+   exceptionally deep trees even at the narrowest sidebar width. */
+.sidebar-tag-tree [role="group"] {
+  position: relative;
+  padding-left: clamp(0px, 100% - 112px, 12px);
+}
+
+/* Only guide the immediate siblings of the current tag. */
+.sidebar-tag-tree [role="group"]:has(> li > .tree-node > [aria-current="true"])::before {
+  content: "";
+  position: absolute;
+  inset: 1px auto 17px 9px;
+  width: 1px;
+  background: var(--tag-divider);
+  pointer-events: none;
+}
+
+.sidebar-tag-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px 0 4px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.sidebar-tag-row:has(> [data-sidebar-tag-toggle]) {
+  font-weight: 500;
+}
+
+.sidebar-tag-row[data-ancestor],
+.sidebar-tag-row[aria-current="true"] {
+  font-weight: 600;
+}
+
+.sidebar-tag-row[aria-current="true"] {
+  color: var(--tag-ink);
+  background: var(--tag-selected);
+}
+
+.sidebar-tag-row[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 8px auto 8px 1px;
+  width: 3px;
+  border-radius: 6px;
+  background: var(--tag-marker);
+  pointer-events: none;
+}
+
+.sidebar-tag-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  height: 24px;
+  cursor: inherit;
+}
+
+.sidebar-tag-icon[data-sidebar-tag-toggle] {
+  color: var(--tag-muted);
+}
+
+.sidebar-tag-icon[data-sidebar-tag-toggle]:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+}
+
+.sidebar-tag-icon[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-tag-icon[data-sidebar-tag-toggle] > svg {
+    transition: transform 150ms ease;
+  }
+}
+
+.sidebar-tag-icon.is-custom {
+  flex-basis: 18px;
+  margin-right: 4px;
+}
+
+.sidebar-tag-icon > svg {
+  max-width: 16px;
+  max-height: 16px;
+}
+
+.sidebar-tag-row [data-sidebar-tag-label] {
+  min-width: 0;
+  flex: 1;
+}
+
+.sidebar-tag-row [data-sidebar-tag-count] {
+  color: var(--tag-muted);
+  flex: none;
+  margin-left: 6px;
+  min-width: 18px;
+  text-align: right;
+}
+
+/* Branches receive focus on the enclosing li, leaves on the node itself. */
+.sidebar-tag-tree [role="treeitem"]:focus-visible {
+  outline: none;
+}
+
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .tree-node > .sidebar-tag-row,
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .sidebar-tag-row {
+  outline: 1px solid currentColor;
+  outline-offset: -2px;
+}
+
+.sidebar-tag-actions {
+  position: absolute;
+  right: 3px;
+  top: 5px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar-tag-row:is(:hover, :focus-within),
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .tree-node > .sidebar-tag-row,
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .sidebar-tag-row {
+  padding-right: 30px;
+}
+
+.sidebar-tag-row:is(:hover, :focus-within) > .sidebar-tag-actions,
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .tree-node > .sidebar-tag-row > .sidebar-tag-actions,
+.sidebar-tag-tree [role="treeitem"]:focus-visible > .sidebar-tag-row > .sidebar-tag-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-sidebar-tag-tooltip] {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  padding: 6px 10px;
+  width: max-content;
+  max-width: min(480px, 100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}

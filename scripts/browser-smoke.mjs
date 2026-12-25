@@ -1130,7 +1130,7 @@ async function verifyFontSelection(page, font) {
 async function verifyTagTreeFilter(page, parentTag, childTag, content) {
   await page.goto(new URL('/?path=notes', base).toString(), { waitUntil: 'networkidle' });
   const tree = page.getByRole('tree', { name: 'directory tree' });
-  const parent = tree.locator(`[title="${parentTag}"]`);
+  const parent = tree.getByText(parentTag, { exact: true });
   await parent.waitFor({ state: 'visible', timeout: 10_000 });
   await parent.click();
   await page.waitForFunction(() => new URLSearchParams(window.location.search).has('tagId'), undefined, { timeout: 10_000 });
@@ -1138,7 +1138,7 @@ async function verifyTagTreeFilter(page, parentTag, childTag, content) {
   assert(parentTagId, 'Selecting the parent tag did not set a tagId.');
   await noteCard(page, content).waitFor({ state: 'visible', timeout: 10_000 });
 
-  const child = tree.locator(`[title="${childTag}"]`);
+  const child = tree.getByText(childTag, { exact: true });
   await child.waitFor({ state: 'visible', timeout: 10_000 });
   await child.click();
   await page.waitForFunction(() => new URLSearchParams(window.location.search).has('tagId'), undefined, { timeout: 10_000 });
@@ -1150,6 +1150,22 @@ async function verifyTagTreeFilter(page, parentTag, childTag, content) {
   await noteCard(page, content).waitFor({ state: 'visible', timeout: 10_000 });
   assert(await page.locator('.blinkora-flip-card').count() === 1,
     'Child tag filter changed after a reload.');
+  const bulk = page.locator('[data-sidebar-tag-bulk]');
+  if (await page.evaluate(() => window.matchMedia('(min-width: 768px)').matches)) {
+    await child.waitFor({ state: 'visible' });
+    const current = tree.locator('[data-sidebar-tag-row][aria-current="true"]');
+    assert(await current.getAttribute('data-sidebar-tag-row') === childTagId, 'Active tag not highlighted.');
+    await bulk.click();
+    await child.waitFor({ state: 'hidden' });
+    assert(await tree.locator('[data-sidebar-tag-toggle][aria-expanded="true"]').count() === 0,
+      'Collapse all left open tags.');
+    await bulk.click();
+    await child.waitFor({ state: 'visible' });
+    assert(await tree.locator('[data-sidebar-tag-toggle][aria-expanded="false"]').count() === 0,
+      'Expand all left closed tags.');
+    assert(new URL(page.url()).searchParams.get('tagId') === childTagId, 'Bulk toggle changed the selected filter.');
+    await noteCard(page, content).waitFor({ state: 'visible' });
+  }
 }
 
 function listUrl(path = '', pageNumber) {

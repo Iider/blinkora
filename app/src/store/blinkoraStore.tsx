@@ -13,6 +13,7 @@ import { rangeBounds, readNoteDates } from '@/lib/dateFilter';
 import { Attachment, NoteType, type Note } from '@shared/lib/types';
 import { makeAutoObservable } from 'mobx';
 import { UserStore } from './user';
+import { WorkspaceStore } from './workspace';
 import { BaseStore } from './baseStore';
 import { StorageState } from './standard/StorageState';
 import { useSearchParams, useLocation } from 'react-router-dom';
@@ -472,17 +473,24 @@ export class BlinkoraStore implements Store {
     }
   })
 
-  tagList = new PromiseState({
-    function: async () => {
-      const falttenTags = await api.tags.list.query(undefined, { context: { skipBatch: true } });
-      const listTags = helper.buildHashTagTreeFromDb(falttenTags)
-      let pathTags: string[] = [];
-      listTags.forEach(node => {
-        pathTags = pathTags.concat(helper.generateTagPaths(node));
-      });
-      return { falttenTags, listTags, pathTags }
-    }
-  })
+  private tagListWorkspaceId?: number;
+  private createTagListState() {
+    return new PromiseState({
+      function: async () => {
+        const workspaceId = RootStore.Get(WorkspaceStore).workspaceId;
+        this.tagListWorkspaceId = workspaceId;
+        const falttenTags = await api.tags.list.query(undefined, { context: { skipBatch: true } });
+        const listTags = helper.buildHashTagTreeFromDb(falttenTags)
+        let pathTags: string[] = [];
+        listTags.forEach(node => {
+          pathTags = pathTags.concat(helper.generateTagPaths(node));
+        });
+        return { workspaceId, falttenTags, listTags, pathTags }
+      }
+    })
+  }
+
+  tagList = this.createTagListState()
 
   get showAi() {
     return false
@@ -713,6 +721,10 @@ export class BlinkoraStore implements Store {
       this.clear()
     })
     eventBus.on('workspace:switched', () => {
+      // Each workspace needs its own loading lock and destination for late responses.
+      if (this.tagListWorkspaceId !== RootStore.Get(WorkspaceStore).workspaceId) {
+        this.tagList = this.createTagListState()
+      }
       this.refreshData()
     })
   }
@@ -736,9 +748,4 @@ export class BlinkoraStore implements Store {
     this.updateTicker++;
   }
 
-  updateTagFilter(tagId: number) {
-    this.noteListFilterConfig.tagId = tagId;
-    this.noteListFilterConfig.type = -1
-    this.noteList.resetAndCall({});
-  }
 }

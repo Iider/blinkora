@@ -8,7 +8,11 @@ import { useTranslation } from 'react-i18next';
 import { useMediaQuery } from 'usehooks-ts';
 import { UserAvatarDropdown } from '../Common/UserAvatarDropdown';
 import { TagListPanel } from '../Common/TagListPanel';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { WorkspaceStore } from '@/store/workspace';
+import { UserStore } from '@/store/user';
+import { useSidebarResize } from './useSidebarResize';
+import './Sidebar.css';
 import { BlinkoraStore } from '@/store/blinkoraStore';
 import { useLocation, useSearchParams, Link, useNavigate } from 'react-router-dom';
 import { eventBus } from '@/lib/event';
@@ -17,7 +21,13 @@ interface SidebarProps {
   onItemClick?: () => void;
 }
 
-export const Sidebar = observer(({ onItemClick }: SidebarProps) => {
+export const Sidebar = observer((props: SidebarProps) => {
+  const user = RootStore.Get(UserStore).id;
+  const workspace = RootStore.Get(WorkspaceStore).workspaceId;
+  return <SidebarContent key={`${user}:${workspace}`} {...props} />;
+});
+
+const SidebarContent = observer(({ onItemClick }: SidebarProps) => {
   const isPc = useMediaQuery('(min-width: 768px)');
   const { t } = useTranslation();
   const base = RootStore.Get(BaseStore);
@@ -32,36 +42,42 @@ export const Sidebar = observer(({ onItemClick }: SidebarProps) => {
     searchParams
   };
 
-  useEffect(() => {
-    if (!isPc) {
-      base.collapseSidebar();
-    }
-  }, [isPc]);
+  const collapsed = isPc && base.isSidebarCollapsed;
+  const tagData = blinkoraStore.tagList.value;
+  const tags = tagData?.workspaceId === RootStore.Get(WorkspaceStore).workspaceId ? tagData?.listTags : undefined;
+  const resize = useSidebarResize(isPc, collapsed, tags);
+  const mode = resize.auto ? t('sidebar-auto') : t('sidebar-manual');
 
   return (
     <div
-      style={{ width: isPc ? `${base.sideBarWidth}px` : '100%' }}
-      className={`flex h-full flex-1 flex-col p-4 relative bg-background 
-        ${!base.isDragging ? '!transition-all duration-300' : 'transition-none'} 
-        group/sidebar`}
+      ref={resize.panel}
+      onTransitionEnd={e => {
+        if (e.target === e.currentTarget) e.currentTarget.removeAttribute('data-folding');
+      }}
+      style={{ width: isPc ? `var(--resize-width, ${resize.width}px)` : '100%' }}
+      className={`flex h-full min-w-0 flex-none flex-col relative bg-background group/sidebar ${isPc ? 'desktop-sidebar px-2 py-4' : 'p-4'}`}
       onMouseEnter={() => setIsHovering(true)}
       onMouseLeave={() => setIsHovering(false)}
     >
-      {!base.isSidebarCollapsed && (
+      {isPc && !collapsed && (
         <div
-          className={`absolute right-0 top-0 h-full w-2 cursor-col-resize z-49
-            ${base.isResizing ? 'bg-primary/40' : ''}`}
-          onMouseDown={base.startResizing}
-          onClick={(e) => e.stopPropagation()}
-          style={{ touchAction: 'none' }}
+          {...resize.handle}
+          role="separator"
+          aria-label={t('sidebar-resize')}
+          aria-orientation="vertical"
+          aria-valuetext={`${mode} ${resize.width} px`}
+          aria-controls="page-wrap"
+          title={`${mode}\n${t('sidebar-resize')}`}
+          tabIndex={0}
+          className="sidebar-handle absolute inset-y-0 right-0 w-2 z-30 cursor-col-resize touch-none select-none"
         />
       )}
 
-      <div className={`flex items-center ${base.isSidebarCollapsed ? 'justify-center' : 'justify-between'}`}>
-        <div className={`flex w-full ${base.isSidebarCollapsed ? 'flex-col-reverse gap-2 justify-center items-center mr-2 mb-2' : 'items-center '}`}>
+      <div className={`flex items-center ${collapsed ? 'justify-center' : 'justify-between md:px-2'}`}>
+        <div className={`flex w-full ${collapsed ? 'flex-col-reverse gap-2 justify-center items-center mb-2' : 'items-center '}`}>
           {/* Mobile: Display avatar dropdown at the top */}
-          <div className={`${base.isSidebarCollapsed ? 'w-full flex justify-center' : ''}`}>
-            <UserAvatarDropdown onItemClick={onItemClick} collapsed={base.isSidebarCollapsed} showOverlay={isHovering} />
+          <div className={collapsed ? 'w-full flex justify-center' : 'min-w-0 truncate'}>
+            <UserAvatarDropdown onItemClick={onItemClick} collapsed={collapsed} showOverlay={isHovering} />
           </div>
 
           {/* Toggle sidebar button for PC */}
@@ -69,10 +85,15 @@ export const Sidebar = observer(({ onItemClick }: SidebarProps) => {
             <Button
               isIconOnly
               variant="light"
-              className={`opacity-0 group-hover/sidebar:opacity-100 ml-auto ${!base.isSidebarCollapsed ? 'group-hover/sidebar:-translate-x-1 ' : 'opacity-100 translate-x-0'}`}
-              onPress={base.toggleSidebar}
+              aria-label={collapsed ? t('sidebar-expand') : t('collapse')}
+              aria-expanded={!collapsed}
+              className={collapsed ? '' : 'ml-auto opacity-0 group-hover/sidebar:opacity-100 focus-visible:opacity-100'}
+              onPress={() => {
+                resize.panel.current?.setAttribute('data-folding', '');
+                base.toggleSidebar();
+              }}
             >
-              <Icon icon={base.isSidebarCollapsed ? 'mdi:chevron-right' : 'mdi:chevron-left'} width="20" height="20" />
+              <Icon icon={collapsed ? 'mdi:chevron-right' : 'mdi:chevron-left'} width="20" height="20" />
             </Button>
           ) : (
             <Button
@@ -90,8 +111,8 @@ export const Sidebar = observer(({ onItemClick }: SidebarProps) => {
         </div>
       </div>
 
-      <ScrollShadow className="-mr-[16px] mt-[-5px] h-full max-h-full pr-6 hide-scrollbar">
-        <div className={`flex flex-col gap-1 mt-4 font-semibold ${base.isSidebarCollapsed ? 'items-center gap-4' : ''}`}>
+      <ScrollShadow className={isPc ? 'mt-[-5px] min-h-0 flex-1 overflow-x-hidden hide-scrollbar' : '-mr-[16px] mt-[-5px] h-full max-h-full pr-6 hide-scrollbar'}>
+        <div className={`flex flex-col gap-1 mt-4 font-semibold ${collapsed ? 'items-center gap-4' : ''}`}>
           {base.routerList
             .filter((i) => !i.hiddenSidebar)
             .map((i) => (
@@ -104,11 +125,13 @@ export const Sidebar = observer(({ onItemClick }: SidebarProps) => {
                 }}
                 className={`flex items-center gap-1 group ${SideBarItem} ${base.isSideBarActive(routerInfo, i) ? '!bg-primary  !text-primary-foreground' : ''}`}
               >
-                <Icon className={`${base.isSidebarCollapsed ? 'mx-auto' : ''}`} icon={i.icon} width="20" height="20" />
-                {!base.isSidebarCollapsed && <span className="!transition-all">{t(i.title)}</span>}
+                <Icon className={collapsed ? 'mx-auto' : ''} icon={i.icon} width="20" height="20" />
+                {!collapsed && <span>{t(i.title)}</span>}
               </Link>
             ))}
-          {!base.isSidebarCollapsed && blinkoraStore.tagList.value?.listTags.length != 0 && blinkoraStore.tagList.value?.listTags && <TagListPanel />}
+          {!collapsed && !!tags?.length && (
+            <TagListPanel anyExpanded={resize.anyExpanded} onExpandedChange={resize.onExpandedChange} />
+          )}
         </div>
       </ScrollShadow>
 

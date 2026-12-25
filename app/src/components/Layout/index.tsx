@@ -23,7 +23,7 @@ import { BarSearchInput } from './BarSearchInput';
 import { WorkspaceSwitcher } from '@/components/Common/WorkspaceSwitcher';
 import { useLocation, useSearchParams, Link } from 'react-router-dom';
 
-export const SideBarItem = 'p-2 flex flex-row items-center cursor-pointer gap-2 hover:bg-hover rounded-xl !transition-all';
+export const SideBarItem = 'p-2 flex flex-row items-center cursor-pointer gap-2 hover:bg-hover rounded-xl transition-colors';
 
 export const getFixedHeaderBackground = () => {
   if (document?.documentElement?.classList?.contains('dark')) {
@@ -87,8 +87,7 @@ export const CommonLayout = observer(({ children, header }: { children?: React.R
 
       <main
         id="page-wrap"
-        style={{ width: isPc ? `calc(100% - ${base.sideBarWidth}px)` : '100%' }}
-        className={`flex !transition-all duration-300 overflow-y-hidden w-full flex-col gap-y-1 bg-secondbackground`}
+        className="flex min-w-0 w-full md:flex-1 overflow-y-hidden flex-col gap-y-1 bg-secondbackground"
       >
         {/* nav bar  */}
         <header

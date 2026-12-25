@@ -1,0 +1,29 @@
+@media (prefers-reduced-motion: no-preference) {
+  .desktop-sidebar[data-folding]:not([data-resizing]) {
+    transition: width 160ms ease-out;
+  }
+}
+
+.sidebar-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 1px 0 auto;
+  width: 2px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0;
+}
+
+.sidebar-handle:hover::before,
+.sidebar-handle:focus-visible::before {
+  opacity: 0.3;
+}
+
+.desktop-sidebar[data-resizing] {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.desktop-sidebar[data-resizing] .sidebar-handle::before {
+  opacity: 0.65;
+}

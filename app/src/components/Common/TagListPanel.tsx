@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import TreeView, { flattenTree } from "react-accessible-treeview";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import TreeView, { flattenTree, type NodeId, type TreeViewAction } from "react-accessible-treeview";
 import { observer } from "mobx-react-lite";
 import { RootStore } from "@/store";
 import { BlinkoraStore } from "@/store/blinkoraStore";
@@ -17,7 +18,91 @@ import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "usehooks-ts";
 import { eventBus } from "@/lib/event";
 import { DialogStore } from "@/store/module/Dialog";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import './TagListPanel.css';
+
+// One preview for the whole tree. Pointer and keyboard activity should not
+// rebuild the tag hierarchy or trigger a render of every open branch.
+const TagNamePreview = ({ tree }: { tree: RefObject<HTMLUListElement> }) => {
+  const [label, setLabel] = useState<HTMLElement | null>(null);
+  const tooltip = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
+
+  useEffect(() => {
+    const root = tree.current;
+    if (!root) return;
+    let timer: number | undefined;
+    const hide = () => {
+      window.clearTimeout(timer);
+      setLabel(null);
+    };
+    const queue = (target: EventTarget | null) => {
+      hide();
+      if (!(target instanceof Element) || target.closest('[data-sidebar-tag-more], [data-sidebar-tag-toggle]')) return;
+      const item = target.closest('[role="treeitem"]');
+      const name = item?.querySelector<HTMLElement>('[data-sidebar-tag-label]');
+      if (!name) return;
+      timer = window.setTimeout(() => {
+        if (root.contains(name) && name.scrollWidth > name.clientWidth) setLabel(name);
+      }, 200);
+    };
+    const hover = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' && !event.buttons) queue(event.target);
+    };
+    const focus = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.matches('[role="treeitem"]:focus-visible')) {
+        queue(event.target);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') hide();
+    };
+    root.addEventListener('pointerover', hover);
+    root.addEventListener('pointerout', hide);
+    root.addEventListener('focusin', focus);
+    root.addEventListener('focusout', hide);
+    window.addEventListener('keydown', escape, true);
+    window.addEventListener('pointerdown', hide, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    window.addEventListener('blur', hide);
+    return () => {
+      window.clearTimeout(timer);
+      root.removeEventListener('pointerover', hover);
+      root.removeEventListener('pointerout', hide);
+      root.removeEventListener('focusin', focus);
+      root.removeEventListener('focusout', hide);
+      window.removeEventListener('keydown', escape, true);
+      window.removeEventListener('pointerdown', hide, true);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+      window.removeEventListener('blur', hide);
+    };
+  }, [tree]);
+
+  useLayoutEffect(() => {
+    const popup = tooltip.current;
+    if (!label || !popup) return;
+    const rect = label.getBoundingClientRect();
+    const item = label.closest('[role="treeitem"]');
+    const { width, height } = popup.getBoundingClientRect();
+    // Match the first line to the label, moving inward only at viewport edges.
+    popup.style.left = `${Math.max(8, Math.min(rect.left - 11, window.innerWidth - width - 8))}px`;
+    popup.style.top = `${Math.max(8, Math.min(rect.top - 7, window.innerHeight - height - 8))}px`;
+    item?.setAttribute('aria-describedby', tooltipId);
+    return () => item?.removeAttribute('aria-describedby');
+  }, [label, tooltipId]);
+
+  if (!label) return null;
+  return createPortal(
+    <div ref={tooltip} role="tooltip" id={tooltipId} data-sidebar-tag-tooltip
+      className="rounded-lg border border-divider bg-content1 text-foreground shadow-lg">
+      <div className="text-[14px] font-medium leading-5">{label.textContent}</div>
+      <div className="mt-1 text-xs font-normal text-default-500">{label.dataset.path}</div>
+    </div>,
+    document.body,
+  );
+};
 
 const Emoji = ({ icon }: { icon: string }) => {
   return <>
@@ -78,7 +163,12 @@ const ShowCustomIconPicker = (element, theme) => {
   })
 }
 
-export const TagListPanel = observer(() => {
+interface TagListPanelProps {
+  anyExpanded: boolean;
+  onExpandedChange: (ids: ReadonlySet<NodeId>) => void;
+}
+
+export const TagListPanel = observer(({ anyExpanded, onExpandedChange }: TagListPanelProps) => {
   const blinkora = RootStore.Get(BlinkoraStore);
   const base = RootStore.Get(BaseStore);
   const { theme } = useTheme();
@@ -86,24 +176,82 @@ export const TagListPanel = observer(() => {
   const { t } = useTranslation()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const isSelected = (id) => {
-    return blinkora.noteListFilterConfig.tagId == id && searchParams.get('path') == 'all'
+  const tree = useRef<HTMLUListElement>(null)
+  const dispatchTree = useRef<React.Dispatch<TreeViewAction> | null>(null)
+  const tags = blinkora.tagList.value?.listTags
+  const data = useMemo(() => flattenTree({ name: '', children: tags }), [tags])
+  const nodes = useMemo(() => new Map(data.map(node => [node.id, node])), [data])
+  const branches = useMemo(() => data.filter(node => node.parent !== null && node.children.length).map(node => node.id), [data])
+  const firstRoot = data[0]?.children[0]
+  const activeTag = searchParams.get('path') === 'all' ? searchParams.get('tagId') : null
+  const activePath = useMemo(() => {
+    if (!isPc || !activeTag) return
+    const selected = nodes.get(Number(activeTag))
+    if (!selected || selected.parent === null) return
+    const ancestors: NodeId[] = []
+    let parent = nodes.get(selected.parent)
+    while (parent && parent.parent !== null) {
+      ancestors.push(parent.id)
+      parent = nodes.get(parent.parent)
+    }
+    return { selected: selected.id, ancestors: ancestors.reverse() }
+  }, [isPc, activeTag, nodes])
+  // Reveal the route once when opening the panel. Subsequent navigation
+  // highlights its path without reopening folders the user just closed.
+  const [initialPath] = useState(activePath)
+  useLayoutEffect(() => {
+    if (isPc) onExpandedChange(new Set(initialPath?.ancestors))
+    if (!initialPath) return
+    tree.current?.querySelector(`[data-sidebar-tag-row="${initialPath.selected}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [initialPath, isPc, onExpandedChange])
+  const toggleAll = () => {
+    const dispatch = dispatchTree.current
+    if (!dispatch || firstRoot == null) return
+    if (anyExpanded) {
+      dispatch({ type: 'COLLAPSE_MANY', ids: branches })
+      // The previous keyboard entry point may now be hidden.
+      dispatch({ type: 'CLEAR_FOCUS', id: firstRoot })
+    } else {
+      dispatch({ type: 'EXPAND_MANY', ids: branches })
+    }
   }
-  useEffect(() => { }, [blinkora.noteListFilterConfig.tagId])
+  const selectTag = (id: NodeId) => {
+    base.currentRouter = { ...blinkora.allTagRouter, shallow: true }
+    navigate('/?path=all&tagId=' + id, { replace: true })
+  }
   return (
     <>
-      <div className="ml-2 my-2 text-xs font-bold text-primary">{t('total-tags')}</div>
+      {isPc ? (
+        <div className="sidebar-tag-heading">
+          <span className="sidebar-tag-mark" aria-hidden="true">
+            <Icon icon="lucide:tags" width="16" height="16" />
+          </span>
+          <h2>{t('total-tags')}</h2>
+          {branches.length > 0 && (
+            <button type="button" data-sidebar-tag-bulk onClick={toggleAll}>
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none"
+                stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d={anyExpanded ? 'M4 2L8 6L12 2M4 14L8 10L12 14' : 'M4 6L8 2L12 6M4 10L8 14L12 10'} />
+              </svg>
+              {t(anyExpanded ? 'collapse-all-tags' : 'expand-all-tags')}
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="ml-2 my-2 text-xs font-bold text-primary">{t('total-tags')}</div>
+      )}
       <TreeView
-        className="mb-4"
-        data={flattenTree({
-          name: "",
-          children: blinkora.tagList.value?.listTags,
-        })}
+        ref={tree}
+        className={isPc ? 'sidebar-tag-tree mb-4' : 'mb-4'}
+        data={data}
+        defaultExpandedIds={initialPath?.ancestors}
+        onExpand={isPc ? ({ treeState }) => onExpandedChange(treeState.expandedIds) : undefined}
+        defaultSelectedIds={initialPath && [initialPath.selected]}
         aria-label="directory tree"
         togglableSelect
         clickAction="EXCLUSIVE_SELECT"
-        onNodeSelect={(e) => {
-        }}
+        onNodeSelect={isPc ? ({ element }) => selectTag(element.id) : undefined}
         multiSelect={false}
         nodeRenderer={({
           element,
@@ -111,18 +259,47 @@ export const TagListPanel = observer(() => {
           isExpanded,
           getNodeProps,
           level,
-          handleSelect,
+          handleExpand,
+          treeState,
+          dispatch,
         }) => (
-          <div {...getNodeProps()} style={{ paddingLeft: 20 * (level - 1) + 6 }} >
-            <div className={`${SideBarItem}relative group ${(isSelected(element.id)) ? '!bg-primary !text-primary-foreground' : ''}`}
-              onClick={e => {
-                //@ts-ignore
-                base.currentRouter = blinkora.allTagRouter
-                blinkora.updateTagFilter(Number(element.id))
-                navigate('/?path=all&tagId=' + element.id, { replace: true })
-              }}
+          <div {...getNodeProps()} style={isPc ? undefined : { paddingLeft: 20 * (level - 1) + 6 }}>
+            <div
+              ref={isPc && element.id === firstRoot ? node => {
+                // The tree exposes its bulk actions through the node renderer.
+                dispatchTree.current = node ? dispatch : null
+              } : undefined}
+              data-sidebar-tag-row={element.id}
+              data-ancestor={activePath?.ancestors.includes(element.id) || undefined}
+              aria-current={activePath?.selected === element.id || undefined}
+              className={`${isPc ? 'sidebar-tag-row' : SideBarItem} relative group ${!isPc && activeTag === String(element.id) ? '!bg-primary !text-primary-foreground' : ''}`}
+              onClick={isPc ? undefined : () => selectTag(element.id)}
             >
-              {isBranch ? (
+              {isPc ? (
+                <>
+                  {isBranch && (
+                    <button
+                      type="button"
+                      data-sidebar-tag-toggle
+                      tabIndex={-1}
+                      aria-expanded={isExpanded}
+                      aria-label={`${t(isExpanded ? 'collapse' : 'show-more')} ${element.name}`}
+                      className="sidebar-tag-icon rounded-md"
+                      onClick={event => {
+                        event.stopPropagation()
+                        handleExpand(event)
+                      }}
+                    >
+                      <Icon icon="lucide:chevron-right" width="14" height="14" />
+                    </button>
+                  )}
+                  {(!isBranch || !!element.metadata?.icon) && (
+                    <span className={`sidebar-tag-icon ${isBranch ? 'is-custom' : ''}`} aria-hidden="true">
+                      {!!element.metadata?.icon && <Emoji icon={element.metadata.icon as string} />}
+                    </span>
+                  )}
+                </>
+              ) : isBranch ? (
                 <div className="flex items-center justify-center h-[24px]">
                   <div className="flex items-center justify-center group-hover:opacity-100 opacity-0 w-0 h-0 group-hover:w-[24px] group-hover:h-[24px] !transition-all" >
                     {isExpanded ?
@@ -143,17 +320,36 @@ export const TagListPanel = observer(() => {
                 </div>
               )}
 
-              <div className="truncate overflow-hidden whitespace-nowrap" title={element.name}>
+              <div
+                data-sidebar-tag-label
+                data-path={isPc ? element.metadata?.path as string : undefined}
+                className="truncate"
+                title={isPc ? undefined : element.name}
+              >
                 {element.name}
-                {isBranch && element.children?.length > 0 && (
+                {!isPc && isBranch && element.children?.length > 0 && (
                   <span className="ml-1 text-xs opacity-60">({element.children.length})</span>
                 )}
               </div>
+              {isPc && isBranch && !isExpanded && element.children.length > 0 && (
+                <span data-sidebar-tag-count className="text-xs tabular-nums">{element.children.length}</span>
+              )}
+              <div className={isPc ? 'sidebar-tag-actions' : 'contents'}
+                onClick={isPc ? event => event.stopPropagation() : undefined}
+                onKeyDown={isPc ? event => event.stopPropagation() : undefined}>
               <Dropdown>
                 <DropdownTrigger>
-                  <div className="ml-auto group-hover:opacity-100 opacity-0 !transition-all group-hover:translate-x-0 translate-x-2">
-                    <Icon icon="ri:more-fill" width="20" height="20" />
-                  </div>
+                  {isPc ? (
+                    <button type="button" data-sidebar-tag-more aria-label={`${t('more')} ${element.name}`}
+                      tabIndex={treeState.tabbableId === element.id ? 0 : -1}
+                      className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-foreground/10">
+                      <Icon icon="ri:more-fill" width="16" height="16" />
+                    </button>
+                  ) : (
+                    <div className="ml-auto group-hover:opacity-100 opacity-0 !transition-all group-hover:translate-x-0 translate-x-2">
+                      <Icon icon="ri:more-fill" width="20" height="20" />
+                    </div>
+                  )}
                 </DropdownTrigger>
                 <DropdownMenu aria-label="Static Actions">
                   <DropdownItem key="customIcon" onPress={async () => {
@@ -287,10 +483,12 @@ export const TagListPanel = observer(() => {
                   </DropdownItem>
                 </DropdownMenu>
               </Dropdown>
+              </div>
             </div>
           </div >
         )}
       />
+      {isPc && <TagNamePreview tree={tree} />}
     </>
   );
 });
