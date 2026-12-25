@@ -623,6 +623,7 @@
   "property-key-required": "Please enter a property name first.",
   "duplicate-property-key": "Property \"{{key}}\" is duplicated.",
   "invalid-property-value": "The content of \"{{key}}\" is invalid: {{reason}}",
+  "error.invalid-local-property-time": "Enter a valid local time in YYYY-MM-DD HH:mm:ss format",
   "search-settings": "Search Settings...",
   "this-operation-will-delete-the-selected-files-and-cannot-be-restored-please-confirm": "This operation will delete the selected files and cannot be restored. Please confirm",
   "local-development": "Local Development",

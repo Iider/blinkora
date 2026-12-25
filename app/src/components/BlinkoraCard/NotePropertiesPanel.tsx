@@ -10,9 +10,9 @@ import { ToastPlugin } from '@/store/module/Toast/Toast';
 import {
   hasNoteProperties,
   NoteProperties,
-  parseNotePropertyValueInput,
   stringifyNotePropertyValueInput,
 } from '@/lib/noteProperties';
+import { getPropertyTime, parsePropertyDraft, type PropertyTime } from '@/lib/notePropertyTime';
 import { BlinkoraItem } from './index';
 import { PropertyValue } from './PropertyValue';
 
@@ -20,6 +20,7 @@ type PropertyRow = {
   id: string;
   key: string;
   value: string;
+  originalTime?: PropertyTime;
 };
 
 let propertyRowId = 0;
@@ -101,7 +102,7 @@ export const NotePropertiesPanel = observer(({
         return;
       }
 
-      const parsedValue = parseNotePropertyValueInput(row.value);
+      const parsedValue = parsePropertyDraft(key, row.value, row.originalTime);
       if (!parsedValue.ok) {
         setError(t('invalid-property-value', {
           key,
@@ -189,6 +190,7 @@ export const NotePropertiesPanel = observer(({
                     />
                     <input
                       value={row.value}
+                      title={row.originalTime?.raw}
                       aria-label={t('property-value')}
                       className="min-h-11 min-w-0 bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-default-400 focus:bg-default-100/60 dark:focus:bg-default-100/10"
                       placeholder={t('property-value-placeholder')}
@@ -234,7 +236,11 @@ export const NotePropertiesPanel = observer(({
                         {row.key}
                       </div>
                       <div className="min-w-0 break-words px-3 py-2 text-default-700 dark:text-default-300">
-                        <PropertyValue value={row.value} />
+                        <PropertyValue
+                          propertyKey={row.key}
+                          importSourceKey={blinkoraItem.metadata?.importSourceKey}
+                          value={row.value}
+                        />
                       </div>
                     </div>
                   ))}
@@ -249,7 +255,10 @@ export const NotePropertiesPanel = observer(({
                   size="sm"
                   variant="flat"
                   onPress={() => {
-                    setDraftRows(propertyRows);
+                    setDraftRows(propertyRows.map(row => {
+                      const originalTime = getPropertyTime(row.key, row.value, blinkoraItem.metadata?.importSourceKey);
+                      return originalTime ? { ...row, originalTime, value: originalTime.local } : row;
+                    }));
                     setError('');
                     setIsEditing(true);
                   }}

@@ -460,7 +460,7 @@ export const FullscreenEditor = observer(({ blinkoraItem, isOpen, onClose }: Ful
                 <FilesAttachmentRender files={activeNote.attachments ?? []} preview />
               </div>
               <ReferencesContent blinkoraItem={activeNote} className="my-4" />
-              <NotePropertiesPanel blinkoraItem={activeNote} className="my-4" />
+              <NotePropertiesPanel key={activeNote.id} blinkoraItem={activeNote} className="my-4" />
             </div>
           ) : (
             /* Edit mode - render with BlinkoraEditor */

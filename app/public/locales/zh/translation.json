@@ -619,6 +619,7 @@
   "property-key-required": "请先填写属性名。",
   "duplicate-property-key": "属性「{{key}}」重复了。",
   "invalid-property-value": "属性「{{key}}」的内容格式不对：{{reason}}",
+  "error.invalid-local-property-time": "请按 YYYY-MM-DD HH:mm:ss 输入有效的本地时间",
   "search-settings": "搜索设置...",
   "this-operation-will-delete-the-selected-files-and-cannot-be-restored-please-confirm": "此操作将删除所选文件，且无法恢复，请确认。",
   "local-development": "本地开发",

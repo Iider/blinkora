@@ -1,9 +1,21 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ImageWrapper } from '@/components/Common/MarkdownRender/ImageWrapper';
+import { getPropertyTime } from '@/lib/notePropertyTime';
 
 type PropertyValueProps = {
+  propertyKey: string;
+  importSourceKey?: string;
   value: string;
+};
+
+export const PropertyValue = ({ propertyKey, importSourceKey, value }: PropertyValueProps) => {
+  const time = getPropertyTime(propertyKey, value, importSourceKey);
+  if (time) {
+    return <time dateTime={time.raw} title={time.raw} className="tabular-nums">{time.local}</time>;
+  }
+
+  return <MarkdownPropertyValue value={value} />;
 };
 
 /**
@@ -13,7 +25,7 @@ type PropertyValueProps = {
  * default URL transform also rejects unsafe link protocols before they reach
  * the anchor element.
  */
-export const PropertyValue = ({ value }: PropertyValueProps) => (
+const MarkdownPropertyValue = ({ value }: { value: string }) => (
   <ReactMarkdown
     skipHtml
     remarkPlugins={[remarkGfm]}

@@ -97,7 +97,11 @@ export const CardBack = ({
                     {row.key}
                   </div>
                   <div className="min-w-0 break-words px-2.5 py-2 text-default-700 dark:text-default-300">
-                    <PropertyValue value={row.value} />
+                    <PropertyValue
+                      propertyKey={row.key}
+                      importSourceKey={blinkoraItem.metadata?.importSourceKey}
+                      value={row.value}
+                    />
                   </div>
                 </div>
               ))}
