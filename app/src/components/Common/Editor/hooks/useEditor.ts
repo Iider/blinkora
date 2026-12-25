@@ -17,7 +17,7 @@ import { Extend } from '../EditorToolbar/extends';
 import { NoteType, toNoteTypeEnum } from '@shared/lib/types';
 import { api } from '@/lib/trpc';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { getBlinkoraEndpoint, stripBlinkoraFileAccessTokensFromText, withBlinkoraFileAccessToken } from '@/lib/blinkoraEndpoint';
+import { getBlinkoraEndpoint, getEditorLinkTarget, stripBlinkoraFileAccessTokensFromText, withBlinkoraFileAccessToken } from '@/lib/blinkoraEndpoint';
 import * as echarts from 'echarts';
 import { FontManager } from '@/lib/fontManager';
 // Expose echarts globally for vditor chartRender
@@ -432,6 +432,20 @@ export const useEditorInit = (
       "toolbar": isPc ? ToolbarPC : ToolbarMobile,
       mode: store.viewMode === 'raw' ? 'sv' : store.viewMode,
       theme,
+      link: {
+        click(element) {
+          // IR supplies the URL marker. Preview and WYSIWYG supply an anchor.
+          // Authorize at navigation time without changing the editable Markdown.
+          const href = element?.getAttribute('href') ?? element?.textContent;
+          if (!href) return;
+          const target = getEditorLinkTarget(
+            href,
+            RootStore.Get(UserStore).tokenData.value?.token,
+            RootStore.Get(WorkspaceStore).workspaceId,
+          );
+          if (target) window.open(target, '_blank', 'noopener,noreferrer');
+        },
+      },
       hint: {
         extend: Extend
       },

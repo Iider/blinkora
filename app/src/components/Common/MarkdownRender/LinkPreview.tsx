@@ -1,132 +1,126 @@
-import { useEffect, useState, useRef } from 'react';
-import { Card, Image, Popover, PopoverTrigger, PopoverContent } from '@heroui/react';
-import { api } from '@/lib/trpc';
-import { LinkInfo } from '@shared/lib/types';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Image, Tooltip } from '@heroui/react';
+import { isBlinkoraFileUrl, withBlinkoraFileAccessToken, withoutBlinkoraFileAccessToken } from '@/lib/blinkoraEndpoint';
+import type { LinkInfo } from '@shared/lib/types';
 import { RootStore } from '@/store';
-import { StorageState } from '@/store/standard/StorageState';
+import { UserStore } from '@/store/user';
+import { WorkspaceStore } from '@/store/workspace';
 import { observer } from 'mobx-react-lite';
-import { useTranslation } from 'react-i18next';
+import { scheduleLinkPreview } from './webLinkPreview';
 
 interface LinkPreviewProps {
   href: string;
-  text: any;
+  text: ReactNode;
   isBlock?: boolean;
 }
 
-export const LinkPreview = observer(({ href, text, isBlock = false }: LinkPreviewProps) => {
-  const { t } = useTranslation();
-  const store = RootStore.Local(() => ({
-    previewData: new StorageState<LinkInfo | null>({ key: href, default: null })
-  }))
-  
-  const [isOpen, setIsOpen] = useState(false);
-  const timeoutRef = useRef<NodeJS.Timeout | null>(null);
-
-  const handleMouseEnter = () => {
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
-      timeoutRef.current = null;
-    }
-    setIsOpen(true);
-  };
-
-  const handleMouseLeave = () => {
-    timeoutRef.current = setTimeout(() => {
-      setIsOpen(false);
-    }, 300);
-  };
-  
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        if (!store.previewData.value) {
-          const info = await api.system.linkPreview.query({ url: href }, { context: { skipBatch: true } })
-          store.previewData.setValue(info)
-        }
-      } catch (error) {
-        console.error('Error fetching preview data:', error);
-      }
-    };
-    // Only fetch if it's a block or popover is open (to save resources)
-    if (isBlock || isOpen) {
-      fetchData();
-    }
-  }, [href, isBlock, isOpen]);
-
-  const handleCardClick = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    window.open(href, '_blank');
-  };
-
-  const PreviewCard = () => {
-    if (!store.previewData?.value?.title) return null;
-    
-    return (
-      <div 
-        onClick={handleCardClick} 
-        className='p-2 my-1 bg-secondbackground rounded-xl select-none cursor-pointer hover:bg-default-100 transition-colors max-w-md'
-      >
-        <div className='flex items-center gap-2 w-full'>
-          <div className='font-bold truncate text-sm'>{store.previewData.value?.title}</div>
-          {store.previewData.value?.favicon && 
-            <Image 
-              fallbackSrc="/fallback.png" 
-              className='flex-1 rounded-full ml-auto min-w-[16px]' 
-              src={store.previewData.value.favicon} 
-              width={16} 
-              height={16}
-            />
-          }
-        </div>
-        <div className='text-desc truncate text-xs mt-1'>{store.previewData.value?.description}</div>
-      </div>
-    );
-  };
-
-  if (isBlock) {
-    return (
-      <div className="link-preview-block w-full my-2">
-        <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline block mb-1 truncate">
-          {text}
-        </a>
-        <PreviewCard />
-      </div>
-    );
+function webPreviewUrl(href: string) {
+  try {
+    const url = new URL(href);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    if (url.username || url.password || url.origin === window.location.origin) return;
+    url.hash = '';
+    return url.href;
+  } catch {
+    return;
   }
+}
+
+export const LinkPreview = observer(({ href, text, isBlock = false }: LinkPreviewProps) => {
+  // File links must never reach the web preview request or its cache.
+  const file = isBlinkoraFileUrl(href);
+  const previewUrl = file ? undefined : webPreviewUrl(href);
+  const target = file ? withBlinkoraFileAccessToken(
+    href,
+    RootStore.Get(UserStore).tokenData.value?.token,
+    RootStore.Get(WorkspaceStore).workspaceId,
+  ) : href;
+  const className = isBlock
+    ? 'text-primary hover:underline block mb-1 w-fit max-w-full truncate'
+    : 'text-primary hover:underline inline-block cursor-pointer';
+  const link = previewUrl ? (
+    <WebLinkPreview key={href} href={href} text={text} className={className} previewUrl={previewUrl} />
+  ) : (
+    <a
+      href={target}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className}
+      onClick={e => e.stopPropagation()}
+    >
+      {file && text === href ? withoutBlinkoraFileAccessToken(href) : text}
+    </a>
+  );
+  return isBlock ? <div className="link-preview-block w-full my-2">{link}</div> : link;
+});
+
+function WebLinkPreview({ href, text, className, previewUrl }: LinkPreviewProps & { className: string; previewUrl: string }) {
+  const [active, setActive] = useState(false);
+  const [info, setInfo] = useState<LinkInfo | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    if (active) return scheduleLinkPreview(previewUrl, setInfo);
+  }, [active, previewUrl]);
+
+  const cancelClose = () => clearTimeout(closeTimer.current);
+  useEffect(() => cancelClose, []);
+
+  const activate = () => {
+    cancelClose();
+    setActive(true);
+  };
+  const dismiss = () => {
+    cancelClose();
+    setActive(false);
+    setInfo(null);
+  };
+  const leave = () => {
+    if (!info) return dismiss();
+    // Allow the pointer to cross the gap from the link to its preview.
+    cancelClose();
+    closeTimer.current = setTimeout(dismiss, 250);
+  };
 
   return (
-    <Popover 
-      isOpen={isOpen}
-      onOpenChange={setIsOpen}
-      placement="bottom" 
-      triggerScaleOnOpen={false} 
-    >
-      <PopoverTrigger>
-        <a 
-          href={href} 
-          target="_blank" 
-          rel="noopener noreferrer" 
-          className="text-primary hover:underline inline-block cursor-pointer"
-          onClick={(e) => e.stopPropagation()}
-          onMouseEnter={handleMouseEnter}
-          onMouseLeave={handleMouseLeave}
+    <Tooltip
+      isOpen={active && !!info?.title}
+      placement="bottom"
+      content={info?.title ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block max-w-md p-1"
+          tabIndex={-1}
+          onMouseEnter={cancelClose}
+          onMouseLeave={dismiss}
+          onClick={e => e.stopPropagation()}
         >
-          {text}
-        </a>
-      </PopoverTrigger>
-      <PopoverContent 
-        className="p-0 bg-transparent border-none shadow-none"
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
-      >
-        {store.previewData?.value?.title ? (
-          <div className="shadow-lg rounded-xl overflow-hidden bg-background border border-default-200">
-            <PreviewCard />
+          <div className="flex items-center gap-2">
+            <div className="font-bold truncate text-sm">{info.title}</div>
+            {info.favicon && (
+              <Image fallbackSrc="/fallback.png" className="rounded-full" src={info.favicon} width={16} height={16} />
+            )}
           </div>
-        ) : (
-          <div className="p-2 text-xs text-default-500 bg-background border border-default-200 rounded-md shadow-sm">{t('loading-preview')}</div>
-        )}
-      </PopoverContent>
-    </Popover>
+          {info.description && <div className="text-desc truncate text-xs mt-1">{info.description}</div>}
+        </a>
+      ) : null}
+    >
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className={className}
+        onMouseEnter={activate}
+        onMouseLeave={leave}
+        onFocus={e => { if (e.currentTarget.matches(':focus-visible')) activate(); }}
+        onBlur={leave}
+        onKeyDown={e => { if (e.key === 'Escape') dismiss(); }}
+        onClick={e => { e.stopPropagation(); dismiss(); }}
+      >
+        {text}
+      </a>
+    </Tooltip>
   );
-}); 
+}

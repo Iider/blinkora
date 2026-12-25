@@ -7,46 +7,51 @@ export function getBlinkoraEndpoint(path: string = ''): string {
   }
 }
 
-export function withBlinkoraFileAccessToken(path: string = '', token?: string, workspaceId?: number): string {
-  if (!path || !token || typeof window === 'undefined') return path;
-  if (path.startsWith('blob:') || path.startsWith('data:')) return path;
-
+function protectedFileUrl(path: string): URL | undefined {
+  if (!path || typeof window === 'undefined') return;
   try {
     const url = new URL(path, window.location.origin);
-    const isSameOrigin = url.origin === window.location.origin;
-    const isProtectedFile = url.pathname.startsWith('/api/file/') || url.pathname.startsWith('/api/s3file/');
-    if (!isSameOrigin || !isProtectedFile) return path;
+    if (url.origin !== window.location.origin || url.username || url.password) return;
+    if (url.pathname.startsWith('/api/file/') || url.pathname.startsWith('/api/s3file/')) return url;
+  } catch {
+    return;
+  }
+}
 
-    if (!url.searchParams.has('token')) {
-      url.searchParams.set('token', token);
-    }
-    if (Number.isInteger(workspaceId) && Number(workspaceId) > 0) {
-      url.searchParams.set('workspaceId', String(workspaceId));
-    }
-    return url.toString();
-  } catch (error) {
-    console.error(error);
-    return path;
+export function isBlinkoraFileUrl(path: string): boolean {
+  return !!protectedFileUrl(path);
+}
+
+export function withBlinkoraFileAccessToken(path: string = '', token?: string, workspaceId?: number): string {
+  if (!token) return path;
+  const url = protectedFileUrl(path);
+  if (!url) return path;
+
+  url.searchParams.set('token', token);
+  if (Number.isInteger(workspaceId) && Number(workspaceId) > 0) {
+    url.searchParams.set('workspaceId', String(workspaceId));
+  }
+  return url.toString();
+}
+
+export function getEditorLinkTarget(href: string, token?: string, workspaceId?: number): string | undefined {
+  if (!href.trim() || typeof window === 'undefined') return;
+  try {
+    const url = new URL(href, window.location.href);
+    if (!['http:', 'https:', 'mailto:', 'tel:', 'sms:', 'ftp:'].includes(url.protocol)) return;
+    return withBlinkoraFileAccessToken(url.href, token, workspaceId);
+  } catch {
+    return;
   }
 }
 
 export function withoutBlinkoraFileAccessToken(path: string = ''): string {
-  if (!path || typeof window === 'undefined') return path;
-  if (path.startsWith('blob:') || path.startsWith('data:')) return path;
+  const url = protectedFileUrl(path);
+  if (!url) return path;
 
-  try {
-    const url = new URL(path, window.location.origin);
-    const isSameOrigin = url.origin === window.location.origin;
-    const isProtectedFile = url.pathname.startsWith('/api/file/') || url.pathname.startsWith('/api/s3file/');
-    if (!isSameOrigin || !isProtectedFile) return path;
-
-    url.searchParams.delete('token');
-    url.searchParams.delete('workspaceId');
-    return `${url.pathname}${url.search}${url.hash}`;
-  } catch (error) {
-    console.error(error);
-    return path;
-  }
+  url.searchParams.delete('token');
+  url.searchParams.delete('workspaceId');
+  return `${url.pathname}${url.search}${url.hash}`;
 }
 
 export function stripBlinkoraFileAccessTokensFromText(text: string = ''): string {
