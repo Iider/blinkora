@@ -43,30 +43,6 @@ function TokenName({ initial, names, save }: {
   </>
 }
 
-const CheckAccess = observer(({ token }: { token: ApiAgentToken }) => {
-  const { t } = useTranslation()
-  const spaces = RootStore.Get(WorkspaceStore).workspaceList
-  const [id, setId] = useState(String(spaces[0]?.id ?? ''))
-  const [operation, setOperation] = useState('read')
-  const grant = token.grants.find(g => String(g.workspaceId) === id)
-  const allowed = grant && (operation === 'read' || grant.access === 'write')
-  return <>
-    <Select size="sm" label={t('workspace')} selectedKeys={[id]} disallowEmptySelection
-      onChange={e => setId(e.target.value)}>
-      {spaces.map(w => <SelectItem key={String(w.id)}>{w.name}</SelectItem>)}
-    </Select>
-    <Select size="sm" label={t('agent-operation')} selectedKeys={[operation]} disallowEmptySelection
-      onChange={e => setOperation(e.target.value)}>
-      <SelectItem key="read">{t('agent-read-note')}</SelectItem>
-      <SelectItem key="write">{t('agent-write-note')}</SelectItem>
-    </Select>
-    <div className={allowed ? 'text-success' : 'text-danger'}>
-      {t(allowed ? 'agent-allow' : 'agent-deny')} · {token.name} · {t(grant ? 'agent-' + grant.access : 'agent-none')}
-    </div>
-    <div className="text-sm text-default-500">{t('agent-preview')}</div>
-  </>
-})
-
 export const AgentAccessSetting = observer(() => {
   const { t } = useTranslation()
   const store = RootStore.Get(WorkspaceStore)
@@ -176,9 +152,6 @@ export const AgentAccessSetting = observer(() => {
         <Button size="sm" variant="light" isDisabled={busy} onPress={() => editName(token)}>{t('rename')}</Button>
         <Button size="sm" variant="light" isDisabled={busy}
           onPress={() => confirmAction('rotate')}>{t('agent-rotate')}</Button>
-        <Button size="sm" variant="light" isDisabled={busy} onPress={() => DialogStore.show({
-          title: t('agent-check'), content: <CheckAccess token={token} />
-        })}>{t('agent-check')}</Button>
         <Button size="sm" color="danger" variant="light" isDisabled={busy}
           onPress={() => confirmAction('revoke')}>{t('agent-revoke')}</Button>
       </div>

@@ -6,7 +6,7 @@
 
 ## 前端
 
-沿用 settingsMeta、设置页路由、CollapsibleCard、Item、原令牌 Select 和 Copy 指南。工作区使用登录页同款 HeroUI 小号 Checkbox。按钮、输入、确认框和反馈沿用现有设置组件。切换令牌、改变授权后同步更新指南。测试访问只检查权限，不写笔记。演示页面不参与构建。
+沿用 settingsMeta、设置页路由、CollapsibleCard、Item、原令牌 Select 和 Copy 指南。工作区使用登录页同款 HeroUI 小号 Checkbox。按钮、输入、确认框和反馈沿用现有设置组件。切换令牌、改变授权后同步更新指南。演示页面不参与构建。
 
 ## 数据与接口
 
